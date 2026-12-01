@@ -238,3 +238,13 @@ class PaperVolcanoHealthResponseDTO(BaseModel):
     project_id: str
     gcs_bucket: str
     modes: list[str]
+
+
+class PaperVolcanoJobStatusDTO(BaseModel):
+    """Async execution job status used to avoid 60s reverse-proxy timeouts."""
+
+    job_id: str
+    status: Literal["running", "completed", "failed"]
+    result: PaperVolcanoResponseDTO | None = None
+    error: str | None = None
+    status_code: int | None = None

@@ -778,3 +778,101 @@ def test_transparent_layer_mask_edit_preserves_rgba_alpha(monkeypatch):
         assert out_im.mode == "RGBA"
         assert out_im.getpixel((0, 0))[3] == 0  # Transparent outside subject
         assert out_im.getpixel((16, 16)) == (27, 54, 93, 255)  # Edited navy inside subject!
+
+
+@pytest.mark.asyncio
+async def test_async_jobs_and_cross_worker_manifest_sharing(tmp_path):
+    """Async jobs and run manifests persist atomically across sibling Gunicorn worker instances."""
+    import asyncio
+    import zipfile
+    from fastapi import HTTPException
+    from src.custom.paper_volcano.paper_volcano_dto import (
+        GeneratedArtifactDTO,
+        PaperVolcanoRequestDTO,
+        PaperVolcanoResponseDTO,
+    )
+    from src.custom.paper_volcano.paper_volcano_service import PaperVolcanoService
+
+    worker_a = PaperVolcanoService()
+    worker_b = PaperVolcanoService()
+    worker_a._run_root = str(tmp_path)
+    worker_b._run_root = str(tmp_path)
+
+    # 1. Cross-worker run manifest & ZIP download (created on worker_a, read on worker_b)
+    run_dir = tmp_path / "run_xworker"
+    run_dir.mkdir()
+    img_path = run_dir / "layer_1.png"
+    img_path.write_bytes(b"\x89PNG\r\n\x1a\nfake-layer")
+    worker_a._store_run(
+        run_id="run_xworker",
+        mode="layers",
+        prompt="Cross worker test",
+        aspect_ratio="16:9",
+        artifact_entries=[
+            {
+                "index": 0,
+                "label": "Background Layer",
+                "path": str(img_path),
+                "filename": "layer_1.png",
+                "mime_type": "image/png",
+                "gcs_uri": None,
+            }
+        ],
+    )
+    zipped = worker_b.get_cached_zip("run_xworker")
+    assert zipped is not None
+    zip_bytes, _ = zipped
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        assert zf.namelist() == ["01_background_layer.png"]
+
+    # 2. Async job submission on worker_a polled from worker_b + owner check
+    async def fake_generate(req):
+        await asyncio.sleep(0.02)
+        return PaperVolcanoResponseDTO(
+            run_id="run_xworker",
+            mode="layers",
+            model="nano-banana-3",
+            location="global",
+            project_id="test-project-id",
+            latency_ms=20,
+            artifacts=[
+                GeneratedArtifactDTO(
+                    index=0,
+                    label="Background Layer",
+                    mime_type="image/png",
+                    filename="layer_1.png",
+                    data_url="data:image/png;base64,iVBORw0KGgo=",
+                    width=16,
+                    height=16,
+                    size_bytes=8,
+                )
+            ],
+            thoughts=[],
+            thought_images=[],
+            grounding_sources=[],
+            search_queries=[],
+            api_config_summary={},
+        )
+
+    worker_a.generate = fake_generate  # type: ignore[method-assign]
+    submitted = worker_a.start_job(
+        PaperVolcanoRequestDTO(mode="layers", prompt="Split test"),
+        owner_id="user-42",
+    )
+    assert submitted.status == "running"
+
+    # Cross-user poll must be rejected with 404
+    with pytest.raises(HTTPException) as exc_info:
+        worker_b.get_job(submitted.job_id, owner_id="user-99")
+    assert exc_info.value.status_code == 404
+
+    # Wait for background task to complete and verify read from sibling worker_b
+    for _ in range(50):
+        polled = worker_b.get_job(submitted.job_id, owner_id="user-42")
+        if polled.status != "running":
+            break
+        await asyncio.sleep(0.01)
+
+    assert polled.status == "completed"
+    assert polled.result is not None
+    assert polled.result.run_id == "run_xworker"

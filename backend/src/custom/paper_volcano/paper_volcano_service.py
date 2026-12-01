@@ -17,6 +17,7 @@ from collections import OrderedDict
 import asyncio
 import base64
 import io
+import json
 import logging
 import os
 import re
@@ -41,6 +42,7 @@ from src.custom.paper_volcano.paper_volcano_dto import (
     GeneratedArtifactDTO,
     GroundingSourceDTO,
     InputImageDTO,
+    PaperVolcanoJobStatusDTO,
     PaperVolcanoRequestDTO,
     PaperVolcanoResponseDTO,
 )
@@ -310,6 +312,20 @@ def _read_dotenv_fallback(key: str) -> str:
     return ""
 
 
+_SAFE_CACHE_ID_RE = re.compile(r"^[a-zA-Z0-9_\-]{3,80}$")
+_JOB_TTL_SECONDS = 1800  # 30 minutes
+
+
+def _atomic_write_json(path: str, payload: dict[str, Any] | list[Any]) -> None:
+    """Atomically writes JSON to disk so sibling Gunicorn workers never read partial files."""
+    parent = os.path.dirname(path)
+    os.makedirs(parent, exist_ok=True)
+    tmp_path = f"{path}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f)
+    os.replace(tmp_path, path)
+
+
 class PaperVolcanoService:
     """Orchestrates live Vertex AI `paper-volcano` requests, runs, sessions, and Gallery saves."""
 
@@ -318,6 +334,7 @@ class PaperVolcanoService:
         self._runs: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._sessions: OrderedDict[str, list[types.Content]] = OrderedDict()
         self._run_root = "/tmp/paper_volcano_runs"
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
         os.makedirs(self._run_root, exist_ok=True)
 
     @property
@@ -527,15 +544,245 @@ class PaperVolcanoService:
                 safe_sub = f"{cleaned}/"
         return f"gs://{bucket}/paper_volcano_outputs/{safe_sub}{run_id}/"
 
+    def _manifest_path(self, run_id: str) -> str | None:
+        if not run_id or not _SAFE_CACHE_ID_RE.match(run_id):
+            return None
+        return os.path.join(self._run_root, run_id, "manifest.json")
+
+    def _session_path(self, session_id: str) -> str | None:
+        if not session_id or not _SAFE_CACHE_ID_RE.match(session_id):
+            return None
+        return os.path.join(self._run_root, "_sessions", f"{session_id}.json")
+
+    def _job_path(self, job_id: str) -> str | None:
+        if not job_id or not _SAFE_CACHE_ID_RE.match(job_id):
+            return None
+        return os.path.join(self._run_root, "_jobs", f"{job_id}.json")
+
+    def _persist_run_manifest_locked(self, rec: dict[str, Any]) -> None:
+        run_id = str(rec.get("run_id") or "")
+        path = self._manifest_path(run_id)
+        if not path:
+            return
+        raw_saved = rec.get("saved_gallery_map") or {}
+        serialized_saved: dict[str, Any] = {}
+        for k, v in raw_saved.items():
+            key_str = (
+                ",".join(str(i) for i in k)
+                if isinstance(k, (tuple, list))
+                else str(k)
+            )
+            serialized_saved[key_str] = v
+        payload = {
+            "run_id": run_id,
+            "mode": rec.get("mode"),
+            "prompt": rec.get("prompt"),
+            "aspect_ratio": rec.get("aspect_ratio"),
+            "artifact_files": rec.get("artifact_files", []),
+            "created_at": rec.get("created_at", time.time()),
+            "saved_gallery_map": serialized_saved,
+        }
+        try:
+            _atomic_write_json(path, payload)
+            rec["_manifest_mtime"] = os.path.getmtime(path)
+        except OSError as exc:
+            logger.warning("Failed to persist manifest for run %s: %s", run_id, exc)
+
+    def _get_run_locked(self, run_id: str) -> dict[str, Any] | None:
+        """Returns run metadata from RAM or shared disk (synced across Gunicorn workers)."""
+        cached = self._runs.get(run_id)
+        path = self._manifest_path(run_id)
+        if path and os.path.isfile(path):
+            try:
+                disk_mtime = os.path.getmtime(path)
+                if cached is None or disk_mtime > cached.get("_manifest_mtime", 0.0):
+                    with open(path, encoding="utf-8") as f:
+                        data = json.load(f)
+                    raw_saved = data.get("saved_gallery_map") or {}
+                    restored_saved: dict[tuple[int, ...], Any] = {}
+                    for k_str, v in raw_saved.items():
+                        parts = [p for p in str(k_str).split(",") if p != ""]
+                        try:
+                            restored_saved[tuple(int(p) for p in parts)] = v
+                        except ValueError:
+                            continue
+                    data["saved_gallery_map"] = restored_saved
+                    data["_manifest_mtime"] = disk_mtime
+                    self._runs[run_id] = data
+                    self._runs.move_to_end(run_id)
+                    return data
+            except (OSError, ValueError) as exc:
+                logger.warning("Failed to read manifest for run %s: %s", run_id, exc)
+        return cached
+
+    def _load_session_locked(self, session_id: str) -> list[types.Content]:
+        path = self._session_path(session_id)
+        if path and os.path.isfile(path):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    raw = json.load(f)
+                if isinstance(raw, list):
+                    history = [types.Content.model_validate(item) for item in raw]
+                    self._sessions[session_id] = history
+                    return list(history)
+            except Exception as exc:
+                logger.warning("Failed to load session %s from disk: %s", session_id, exc)
+        return list(self._sessions.get(session_id, []))
+
+    def _save_session_locked(
+        self, session_id: str, history: list[types.Content]
+    ) -> None:
+        self._sessions[session_id] = history
+        self._sessions.move_to_end(session_id)
+        path = self._session_path(session_id)
+        if path:
+            try:
+                serialized = [c.model_dump(mode="json") for c in history]
+                _atomic_write_json(path, serialized)
+            except Exception as exc:
+                logger.warning("Failed to persist session %s: %s", session_id, exc)
+        while len(self._sessions) > MAX_SESSION_CACHE:
+            old_sid, _ = self._sessions.popitem(last=False)
+            old_path = self._session_path(old_sid)
+            if old_path and os.path.isfile(old_path):
+                try:
+                    os.remove(old_path)
+                except OSError:
+                    pass
+
+    def _prune_old_jobs(self) -> None:
+        jobs_dir = os.path.join(self._run_root, "_jobs")
+        if not os.path.isdir(jobs_dir):
+            return
+        cutoff = time.time() - _JOB_TTL_SECONDS
+        try:
+            for fname in os.listdir(jobs_dir):
+                fpath = os.path.join(jobs_dir, fname)
+                if os.path.isfile(fpath) and os.path.getmtime(fpath) < cutoff:
+                    try:
+                        os.remove(fpath)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+
+    def start_job(
+        self, req: PaperVolcanoRequestDTO, owner_id: str
+    ) -> PaperVolcanoJobStatusDTO:
+        """Queues a generation run asynchronously to avoid 60s reverse-proxy timeouts."""
+        self._prune_old_jobs()
+        job_id = uuid.uuid4().hex[:16]
+        job_path = self._job_path(job_id)
+        assert job_path is not None
+        _atomic_write_json(
+            job_path,
+            {
+                "job_id": job_id,
+                "owner_id": owner_id,
+                "status": "running",
+                "created_at": time.time(),
+            },
+        )
+        task = asyncio.create_task(self._execute_job(job_id, owner_id, req))
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+        return PaperVolcanoJobStatusDTO(job_id=job_id, status="running")
+
+    async def _execute_job(
+        self, job_id: str, owner_id: str, req: PaperVolcanoRequestDTO
+    ) -> None:
+        job_path = self._job_path(job_id)
+        if not job_path:
+            return
+        try:
+            result = await self.generate(req)
+            _atomic_write_json(
+                job_path,
+                {
+                    "job_id": job_id,
+                    "owner_id": owner_id,
+                    "status": "completed",
+                    "result": result.model_dump(mode="json"),
+                    "finished_at": time.time(),
+                },
+            )
+        except HTTPException as exc:
+            _atomic_write_json(
+                job_path,
+                {
+                    "job_id": job_id,
+                    "owner_id": owner_id,
+                    "status": "failed",
+                    "status_code": exc.status_code,
+                    "error": str(exc.detail),
+                    "finished_at": time.time(),
+                },
+            )
+        except Exception as exc:
+            logger.error("Async Paper Volcano job %s failed: %s", job_id, exc, exc_info=True)
+            _atomic_write_json(
+                job_path,
+                {
+                    "job_id": job_id,
+                    "owner_id": owner_id,
+                    "status": "failed",
+                    "status_code": status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    "error": str(exc),
+                    "finished_at": time.time(),
+                },
+            )
+
+    def get_job(self, job_id: str, owner_id: str) -> PaperVolcanoJobStatusDTO:
+        """Returns the current job state for the owning authenticated user."""
+        job_path = self._job_path(job_id)
+        if not job_path or not os.path.isfile(job_path):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Job '{job_id}' was not found or expired.",
+            )
+        try:
+            with open(job_path, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Could not read job '{job_id}': {exc}",
+            ) from exc
+        if str(data.get("owner_id", "")) != str(owner_id):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Job '{job_id}' was not found or expired.",
+            )
+        result_dto = (
+            PaperVolcanoResponseDTO.model_validate(data["result"])
+            if data.get("result") is not None
+            else None
+        )
+        return PaperVolcanoJobStatusDTO(
+            job_id=job_id,
+            status=data["status"],
+            result=result_dto,
+            error=data.get("error"),
+            status_code=data.get("status_code"),
+        )
+
     def reset_session(self, session_id: str) -> bool:
         with self._lock:
-            return self._sessions.pop(session_id, None) is not None
+            existed = self._sessions.pop(session_id, None) is not None
+            path = self._session_path(session_id)
+            if path and os.path.isfile(path):
+                try:
+                    os.remove(path)
+                    existed = True
+                except OSError:
+                    pass
+            return existed
 
     def get_cached_artifact(
         self, run_id: str, index: int
     ) -> tuple[bytes, str, str] | None:
         with self._lock:
-            run = self._runs.get(run_id)
+            run = self._get_run_locked(run_id)
         if not run:
             return None
         artifacts = run.get("artifact_files", [])
@@ -552,7 +799,7 @@ class PaperVolcanoService:
     def get_cached_zip(self, run_id: str) -> tuple[bytes, str] | None:
         """Bundles all generated artifacts for a run into an in-memory ZIP archive."""
         with self._lock:
-            run = self._runs.get(run_id)
+            run = self._get_run_locked(run_id)
         if not run:
             return None
         artifacts = run.get("artifact_files", [])
@@ -587,7 +834,7 @@ class PaperVolcanoService:
         artifact_entries: list[dict[str, Any]],
     ) -> None:
         with self._lock:
-            self._runs[run_id] = {
+            rec = {
                 "run_id": run_id,
                 "mode": mode,
                 "prompt": prompt,
@@ -595,6 +842,8 @@ class PaperVolcanoService:
                 "artifact_files": artifact_entries,
                 "created_at": time.time(),
             }
+            self._runs[run_id] = rec
+            self._persist_run_manifest_locked(rec)
             self._runs.move_to_end(run_id)
             while len(self._runs) > MAX_RUN_CACHE:
                 old_id, _ = self._runs.popitem(last=False)
@@ -932,7 +1181,13 @@ class PaperVolcanoService:
             with self._lock:
                 if req.reset_session:
                     self._sessions.pop(session_id, None)
-                history = list(self._sessions.get(session_id, []))
+                    old_sp = self._session_path(session_id)
+                    if old_sp and os.path.isfile(old_sp):
+                        try:
+                            os.remove(old_sp)
+                        except OSError:
+                            pass
+                history = self._load_session_locked(session_id)
             call_contents = history + list(bundle["contents"])
             turn_index = (len(history) // 2) + 1
 
@@ -1171,15 +1426,12 @@ class PaperVolcanoService:
         # Persist multi-turn conversation history when successful
         if req.mode == "multiturn" and session_id and content_obj is not None:
             with self._lock:
-                updated_history = list(self._sessions.get(session_id, []))
+                updated_history = self._load_session_locked(session_id)
                 updated_history.extend(bundle["contents"])
                 updated_history.append(content_obj)
                 if len(updated_history) > MAX_TURNS_PER_SESSION * 2:
                     updated_history = updated_history[-(MAX_TURNS_PER_SESSION * 2) :]
-                self._sessions[session_id] = updated_history
-                self._sessions.move_to_end(session_id)
-                while len(self._sessions) > MAX_SESSION_CACHE:
-                    self._sessions.popitem(last=False)
+                self._save_session_locked(session_id, updated_history)
 
         self._store_run(
             run_id=run_id,
@@ -1248,7 +1500,7 @@ class PaperVolcanoService:
     ) -> tuple[int, list[str], bool, int | None]:
         """Uploads cached artifacts to GCS and registers a MediaItem (idempotent per run+selection)."""
         with self._lock:
-            run = self._runs.get(run_id)
+            run = self._get_run_locked(run_id)
         if not run:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -1263,6 +1515,7 @@ class PaperVolcanoService:
                         cleaned = layer_labels_override[idx_i].strip()
                         if cleaned:
                             entry["label"] = cleaned
+                self._persist_run_manifest_locked(run)
         if artifact_indices is not None:
             selected = [
                 f for f in all_files if f.get("index") in set(artifact_indices)
@@ -1445,13 +1698,14 @@ class PaperVolcanoService:
         await db.refresh(media_item)
 
         with self._lock:
-            run_rec = self._runs.get(run_id)
+            run_rec = self._get_run_locked(run_id)
             if run_rec is not None:
                 run_rec.setdefault("saved_gallery_map", {})[sel_key] = {
                     "media_item_id": int(media_item.id),
                     "folder_id": validated_folder_id,
                     "gcs_uris": list(gcs_uris),
                 }
+                self._persist_run_manifest_locked(run_rec)
 
         return int(media_item.id), gcs_uris, False, validated_folder_id
 
@@ -1609,12 +1863,13 @@ class PaperVolcanoService:
         # Pre-mark as already saved to prevent re-saving duplicates
         sel_key = tuple(range(len(artifact_files)))
         with self._lock:
-            run_rec = self._runs.get(run_id)
+            run_rec = self._get_run_locked(run_id)
             if run_rec is not None:
                 run_rec.setdefault("saved_gallery_map", {})[sel_key] = {
                     "media_item_id": int(media_item_id),
                     "gcs_uris": list(gcs_uris),
                 }
+                self._persist_run_manifest_locked(run_rec)
 
         latency_ms = int((time.perf_counter() - t0) * 1000)
         resp = PaperVolcanoResponseDTO(
@@ -1669,7 +1924,7 @@ class PaperVolcanoService:
             img_bytes, mime, _orig_filename = cached
             if not resolved_ratio:
                 with self._lock:
-                    src_run = self._runs.get(src_run_id)
+                    src_run = self._get_run_locked(src_run_id)
                     if src_run and src_run.get("aspect_ratio"):
                         resolved_ratio = src_run["aspect_ratio"]
 
@@ -1767,12 +2022,13 @@ class PaperVolcanoService:
         resolved_media_id = media_item_id
 
         with self._lock:
-            run = self._runs.get(run_id)
+            run = self._get_run_locked(run_id)
             if run is not None:
                 artifact_files = run.get("artifact_files", [])
                 for idx, entry in enumerate(artifact_files):
                     if idx < len(cleaned) and cleaned[idx]:
                         entry["label"] = cleaned[idx]
+                self._persist_run_manifest_locked(run)
                 if resolved_media_id is None:
                     saved_map = run.get("saved_gallery_map") or {}
                     full_key = tuple(range(len(artifact_files)))

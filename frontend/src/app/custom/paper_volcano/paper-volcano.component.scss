@@ -42,8 +42,8 @@
   font-size: 14px;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
-  padding-top: 56px; // Clear Creative Studio top workspace switcher pill
-  padding-left: 84px; // Clear Creative Studio left floating dock
+  padding-top: 72px; // Clear Creative Studio top workspace switcher pill
+  padding-left: 112px; // Clear Creative Studio left floating dock
 
   &[data-theme='light'] {
     --pv-bg: #f7f8fa;

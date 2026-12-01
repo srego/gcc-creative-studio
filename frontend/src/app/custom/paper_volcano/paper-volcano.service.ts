@@ -14,9 +14,10 @@
  * limitations under the License.
  */
 
-import {HttpClient} from '@angular/common/http';
+import {HttpClient, HttpErrorResponse} from '@angular/common/http';
 import {Injectable} from '@angular/core';
-import {Observable} from 'rxjs';
+import {Observable, throwError, timer} from 'rxjs';
+import {exhaustMap, filter, map, switchMap, take} from 'rxjs/operators';
 import {environment} from '../../../environments/environment';
 import {
   ComposeLayerSource,
@@ -25,6 +26,18 @@ import {
   PaperVolcanoResponse,
   SaveToGalleryResponse,
 } from './paper-volcano.models';
+
+interface PaperVolcanoJobStatus {
+  job_id: string;
+  status: 'running' | 'completed' | 'failed';
+  result?: PaperVolcanoResponse | null;
+  error?: string | null;
+  status_code?: number | null;
+}
+
+const JOB_POLL_INITIAL_DELAY_MS = 1200;
+const JOB_POLL_INTERVAL_MS = 2000;
+const JOB_POLL_MAX_ATTEMPTS = 180; // ~6 minutes max
 
 @Injectable({
   providedIn: 'root',
@@ -38,11 +51,64 @@ export class PaperVolcanoService {
     return this.http.get<PaperVolcanoHealthResponse>(`${this.baseUrl}/health`);
   }
 
+  /**
+   * Submits an async job and polls until completion so long-running runs
+   * (e.g., 60–90s layer decompositions or 4K/8K upscales) never hit Firebase
+   * Hosting's hard 60-second reverse-proxy timeout.
+   */
   generate(payload: PaperVolcanoRequest): Observable<PaperVolcanoResponse> {
-    return this.http.post<PaperVolcanoResponse>(
-      `${this.baseUrl}/generate`,
-      payload,
-    );
+    return this.http
+      .post<PaperVolcanoJobStatus>(`${this.baseUrl}/jobs`, payload)
+      .pipe(
+        switchMap(submitted => {
+          if (submitted.status === 'completed' && submitted.result) {
+            return new Observable<PaperVolcanoResponse>(obs => {
+              obs.next(submitted.result!);
+              obs.complete();
+            });
+          }
+          const jobUrl = `${this.baseUrl}/jobs/${encodeURIComponent(submitted.job_id)}`;
+          let attempts = 0;
+          return timer(JOB_POLL_INITIAL_DELAY_MS, JOB_POLL_INTERVAL_MS).pipe(
+            exhaustMap(() => {
+              attempts += 1;
+              if (attempts > JOB_POLL_MAX_ATTEMPTS) {
+                return throwError(
+                  () =>
+                    new HttpErrorResponse({
+                      status: 504,
+                      url: jobUrl,
+                      error: {
+                        detail:
+                          'Generation timed out after 6 minutes. Please retry with a smaller output size.',
+                      },
+                    }),
+                );
+              }
+              return this.http.get<PaperVolcanoJobStatus>(jobUrl);
+            }),
+            filter(job => job.status !== 'running'),
+            take(1),
+            map(job => {
+              if (job.status === 'failed') {
+                throw new HttpErrorResponse({
+                  status: job.status_code || 500,
+                  url: jobUrl,
+                  error: {detail: job.error || 'Generation failed.'},
+                });
+              }
+              if (!job.result) {
+                throw new HttpErrorResponse({
+                  status: 500,
+                  url: jobUrl,
+                  error: {detail: 'Completed job returned an empty result.'},
+                });
+              }
+              return job.result;
+            }),
+          );
+        }),
+      );
   }
 
   resetSession(

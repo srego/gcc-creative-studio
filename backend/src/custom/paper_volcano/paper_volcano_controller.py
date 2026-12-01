@@ -22,6 +22,7 @@ from src.auth.auth_guard import RoleChecker, get_current_user
 from src.custom.paper_volcano.paper_volcano_dto import (
     ComposeLayersRunRequestDTO,
     PaperVolcanoHealthResponseDTO,
+    PaperVolcanoJobStatusDTO,
     PaperVolcanoRequestDTO,
     PaperVolcanoResponseDTO,
     SavePaperVolcanoToGalleryRequestDTO,
@@ -80,6 +81,36 @@ async def generate_paper_volcano(
 ) -> PaperVolcanoResponseDTO:
     """Executes a live Vertex AI `paper-volcano` call on the `global` endpoint."""
     return await paper_volcano_service.generate(request_dto)
+
+
+@router.post(
+    "/jobs",
+    response_model=PaperVolcanoJobStatusDTO,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Submit an asynchronous Paper Volcano generation job",
+)
+async def submit_paper_volcano_job(
+    request_dto: PaperVolcanoRequestDTO,
+    current_user: UserModel = Depends(get_current_user),
+) -> PaperVolcanoJobStatusDTO:
+    """Starts a background generation job and returns immediately to avoid 60s proxy timeouts."""
+    return paper_volcano_service.start_job(
+        request_dto, owner_id=str(current_user.id)
+    )
+
+
+@router.get(
+    "/jobs/{job_id}",
+    response_model=PaperVolcanoJobStatusDTO,
+    status_code=status.HTTP_200_OK,
+    summary="Poll status/result of an asynchronous Paper Volcano job",
+)
+async def get_paper_volcano_job(
+    job_id: str,
+    current_user: UserModel = Depends(get_current_user),
+) -> PaperVolcanoJobStatusDTO:
+    """Reads job status from shared container storage across Gunicorn workers."""
+    return paper_volcano_service.get_job(job_id, owner_id=str(current_user.id))
 
 
 @router.get(
