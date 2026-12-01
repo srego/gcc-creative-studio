@@ -73,7 +73,24 @@
       </nav>
 
       <h2 class="text-3xl font-bold mb-4 break-words">{{ currentTitle }}</h2>
-      <p *ngIf="currentDescription" class="text-gray-400 text-sm mb-6 break-words whitespace-pre-line">{{ currentDescription }}</p>
+      <p *ngIf="currentDescription" class="text-gray-400 text-sm mb-4 break-words whitespace-pre-line">{{ currentDescription }}</p>
+
+      <div *ngIf="mediaItem.itemType !== 'source_asset' && mediaItem.mimeType?.startsWith('image/')" class="mb-5 flex flex-wrap gap-2">
+        <a
+          [routerLink]="['/custom/nano-banana-3']"
+          [queryParams]="{ media_id: mediaItem.id }"
+          class="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold text-white bg-gradient-to-r from-blue-600 to-teal-600 hover:from-blue-500 hover:to-teal-500 shadow transition-all no-underline"
+        >
+          <mat-icon class="!text-lg !w-[18px] !h-[18px]">layers</mat-icon>
+          <span>
+            {{
+              mediaItem.model === 'nano-banana-3' || mediaItem.model === 'paper-volcano'
+                ? 'Open in Nano Banana 3'
+                : 'Edit in Nano Banana 3'
+            }}
+          </span>
+        </a>
+      </div>
 
       <mat-tab-group mat-align-tabs="start" animationDuration="0ms">
         <!-- Generation Details Tab -->

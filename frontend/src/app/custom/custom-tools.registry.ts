@@ -17,6 +17,7 @@
 import {Routes} from '@angular/router';
 import {AuthGuardService} from '../common/services/auth.guard.service';
 import {AdkAssistantComponent} from './adk_assistant/adk-assistant.component';
+import {PaperVolcanoComponent} from './paper_volcano/paper-volcano.component';
 import {SubtitlesComponent} from './subtitles/subtitles.component';
 
 export interface CustomToolEntry {
@@ -50,6 +51,14 @@ export const CUSTOM_TOOLS: CustomToolEntry[] = [
     route: '/custom/adk-assistant',
     description: 'ADK multimodal creative prompt and storyboard assistant',
   },
+  {
+    slug: 'nano-banana-3',
+    label: 'Nano Banana 3',
+    icon: 'layers',
+    route: '/custom/nano-banana-3',
+    description:
+      'Nano Banana 3 precision image studio (layers, transparency, exact sizing, binary masks, grounding)',
+  },
 ];
 
 export const CUSTOM_ROUTES: Routes = [
@@ -61,6 +70,11 @@ export const CUSTOM_ROUTES: Routes = [
   {
     path: 'custom/adk-assistant',
     component: AdkAssistantComponent,
+    canActivate: [AuthGuardService],
+  },
+  {
+    path: 'custom/nano-banana-3',
+    component: PaperVolcanoComponent,
     canActivate: [AuthGuardService],
   },
 ];
