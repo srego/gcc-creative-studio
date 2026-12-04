@@ -31,9 +31,7 @@ import {WorkflowEditorComponent} from './workflows/workflow-editor/workflow-edit
 import {WorkflowListComponent} from './workflows/workflow-list/workflow-list.component';
 import {WorkbenchComponent} from './workbench/workbench.component';
 import {UpscaleComponent} from './upscale/upscale.component';
-import {ProjectsComponent} from './projects/projects.component';
 import {CUSTOM_ROUTES} from './custom/custom-tools.registry';
-import {UserRolesEnum} from './common/models/user.model';
 
 const routes: Routes = [
   {path: 'login', component: LoginComponent},
@@ -59,8 +57,8 @@ const routes: Routes = [
   },
   {
     path: 'projects',
-    component: ProjectsComponent,
-    canActivate: [AuthGuardService],
+    redirectTo: '/workbench',
+    pathMatch: 'full',
   },
   // When a user goes to '/gallery', show the main feed.
   {
