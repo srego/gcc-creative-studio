@@ -1832,7 +1832,9 @@ export class PaperVolcanoComponent implements OnInit, OnDestroy {
         ? this.upscaleTarget()
         : isExact
           ? `${this.exactWidth()}x${this.exactHeight()}`
-          : this.sizeMode();
+          : this.sizeMode() === 'exact'
+            ? '1K'
+            : this.sizeMode();
 
     const bgOption: BackgroundOption | null =
       tool === 'generate' && this.transparentBg()

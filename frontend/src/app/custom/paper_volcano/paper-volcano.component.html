@@ -1643,7 +1643,7 @@
               <select
                 id="pv-size"
                 class="pv-select"
-                [ngModel]="sizeMode()"
+                [ngModel]="activeTool() !== 'generate' && sizeMode() === 'exact' ? '1K' : sizeMode()"
                 (ngModelChange)="sizeMode.set($event)"
               >
                 <option value="1K">1K</option>
