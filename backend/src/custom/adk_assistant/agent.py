@@ -24,6 +24,13 @@ from google.adk.models.llm_response import LlmResponse
 from google.genai import Client
 from google.genai.errors import ClientError
 
+from src.custom import (
+    FALLBACK_FLASH_MODELS,
+    get_custom_genai_client,
+    get_default_flash_model,
+    record_working_flash_model,
+)
+
 logger = logging.getLogger(__name__)
 
 # Bridge Cloud Run environment variables (PROJECT_ID) to Google GenAI / ADK Vertex AI settings.
@@ -38,42 +45,22 @@ if not os.environ.get("GOOGLE_API_KEY") and not os.environ.get(
         "CUSTOM_GENAI_LOCATION", "global"
     )
 
-DEFAULT_FLASH_MODEL = "gemini-3.5-flash"
-FALLBACK_FLASH_MODELS = (
-    "gemini-3.5-flash",
-    "gemini-3.6-flash",
-    "gemini-3.7-flash",
-    "gemini-3.8-flash",
-    "gemini-4-argon",
-    "gemini-4-carbon",
-)
-
-_shared_global_client: Client | None = None
-
 
 class ResilientVertexGemini(Gemini):
-    """Vertex AI Gemini ADK wrapper with global endpoint pinning and automatic model fallback."""
+    """Vertex AI Gemini ADK wrapper with Custom Shell telemetry and automatic model fallback."""
 
     fallback_models: tuple[str, ...] = FALLBACK_FLASH_MODELS
 
     @property
     def api_client(self) -> Client:
-        global _shared_global_client
         if self.client is not None:
             return self.client
         if os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY"):
             return super().api_client
-        if _shared_global_client is None:
-            project_id = os.environ.get("PROJECT_ID") or os.environ.get(
-                "GOOGLE_CLOUD_PROJECT"
-            )
-            location = os.environ.get("CUSTOM_GENAI_LOCATION", "global")
-            _shared_global_client = Client(
-                vertexai=True,
-                project=project_id,
-                location=location,
-            )
-        return _shared_global_client
+        return get_custom_genai_client(
+            "adk-assistant",
+            location=os.environ.get("CUSTOM_GENAI_LOCATION", "global"),
+        )
 
     async def generate_content_async(
         self, llm_request: LlmRequest, stream: bool = False
@@ -99,6 +86,7 @@ class ResilientVertexGemini(Gemini):
                             candidate_model,
                         )
                         self.model = candidate_model
+                    record_working_flash_model(candidate_model)
                     yield llm_response
                 return
             except ClientError as exc:
@@ -118,7 +106,7 @@ class ResilientVertexGemini(Gemini):
 
 
 AGENT_NAME = "creative_studio_assistant"
-AGENT_MODEL = os.environ.get("CUSTOM_FLASH_MODEL", "").strip() or DEFAULT_FLASH_MODEL
+AGENT_MODEL = get_default_flash_model()
 AGENT_INSTRUCTION = (
     "You are the Google Cloud Creative Studio AI Assistant. Assist users "
     "with prompt engineering for Imagen and Veo, brand guideline adherence, "

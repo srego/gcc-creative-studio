@@ -14,10 +14,27 @@
  * limitations under the License.
  */
 
+import {StepOutputReference} from '../../../workflow.models';
+
 interface Option {
   value: string | number;
   label: string;
   disabled?: boolean;
+}
+
+export interface UnlinkOption {
+  ref: StepOutputReference;
+  label: string;
+}
+export interface UnlinkMenuItem extends UnlinkOption {
+  id: string;
+  text: string;
+  ariaLabel: string;
+}
+export interface InputUnlinkState {
+  canUnlink: boolean;
+  ariaLabel: string | null;
+  items: UnlinkMenuItem[];
 }
 
 /** Data type of a step input port. `loop_ending` only accepts a `loop_ending` output. */
@@ -28,7 +45,8 @@ export type StepInputType =
   | 'image'
   | 'video'
   | 'audio'
-  | 'loop_ending';
+  | 'loop_ending'
+  | 'folder';
 
 /** Data type of a step output port. */
 export type StepOutputType =
@@ -36,7 +54,8 @@ export type StepOutputType =
   | 'image'
   | 'video'
   | 'audio'
-  | 'loop_ending';
+  | 'loop_ending'
+  | 'folder';
 
 export interface StepInput {
   name: string;
@@ -48,20 +67,18 @@ export interface StepInput {
   isVariable?: boolean;
   /** When true, the input can only be wired from another step (no fixed value). */
   linkedOnly?: boolean;
+  /** `folder` only: in Fixed mode, `null` is an enabled "All Media (root)" choice. */
+  allowRoot?: boolean;
 }
 
-/**
- * Control rendered for a step setting. `folder` is a Media Gallery folder
- * picker that stores a folder id (`null` = no folder / root).
- */
+/** Control rendered for a step setting. */
 export type StepSettingType =
   | 'text'
   | 'textarea'
   | 'select'
   | 'checkbox'
   | 'slider'
-  | 'radio'
-  | 'folder';
+  | 'radio';
 
 export interface StepSetting {
   name: string;
@@ -73,10 +90,6 @@ export interface StepSetting {
   min?: number;
   max?: number;
   step?: number;
-  /** `folder` only: `null` is an enabled "All Media (root)" choice. */
-  allowRoot?: boolean;
-  /** `folder` only: a folder must be chosen (shows the required error). */
-  required?: boolean;
 }
 
 export interface StepOutput {

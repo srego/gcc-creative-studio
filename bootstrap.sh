@@ -393,8 +393,8 @@ setup_repo() {
         
         cd "$REPO_CLONE_DIR"
         
-        # 2. Sparse checkout for ROOT folders only
-        git sparse-checkout set "infrastructure" "backend" "frontend" "bootstrap.sh"
+        # 2. Sparse checkout for ROOT folders only (including docs and GEMINI.md for AI-assisted customization)
+        git sparse-checkout set "infrastructure" "backend" "frontend" "docs" "GEMINI.md" "bootstrap.sh"
         
         git checkout
         cd ..
@@ -442,6 +442,65 @@ setup_repo() {
     info "Detected repository host: $REPO_HOST"
     info "Detected repository owner: $REPO_OWNER"
     info "Detected repository name: $REPO_NAME"
+}
+
+configure_custom_modules() {
+    step "4b" "Configuring Custom Modules Shell (/custom)"
+    local CUSTOM_BE_DIR="$REPO_ROOT/backend/src/custom"
+    local CUSTOM_REGISTRY="$REPO_ROOT/frontend/src/app/custom/custom-tools.registry.ts"
+
+    if [ ! -d "$CUSTOM_BE_DIR" ]; then
+        info "No /custom directory detected in repository. Proceeding with vanilla Creative Studio."
+        return 0
+    fi
+
+    local AVAILABLE_MODULES=()
+    for d in "$CUSTOM_BE_DIR"/*/; do
+        [ -d "$d" ] || continue
+        local mod_name
+        mod_name=$(basename "$d")
+        [[ "$mod_name" == _* ]] && continue
+        AVAILABLE_MODULES+=("$mod_name")
+    done
+
+    info "Detected Custom Module Shell with ${#AVAILABLE_MODULES[@]} module(s): ${C_YELLOW}${AVAILABLE_MODULES[*]:-none}${C_RESET}"
+
+    if [ -z "${CUSTOM_MODULES_MODE:-}" ]; then
+        if [ -n "$CLI_PROFILE" ] || [ "$TF_AUTO_APPROVE" = "true" ]; then
+            CUSTOM_MODULES_MODE="default"
+        else
+            echo "  [1] Default — Enable Custom Shell with pre-packaged modules (${AVAILABLE_MODULES[*]:-subtitles}) (Recommended)"
+            echo "  [2] Empty Shell Only — Keep /custom shell ready for AI coding, but hide default sample tools"
+            prompt "How would you like to configure the Custom Tools section? [Default: 1]"
+            read -p "   Select [1/2]: " CUSTOM_CHOICE < /dev/tty || true
+            case "${CUSTOM_CHOICE:-1}" in
+                2) CUSTOM_MODULES_MODE="empty" ;;
+                *) CUSTOM_MODULES_MODE="default" ;;
+            esac
+        fi
+        write_state "CUSTOM_MODULES_MODE" "$CUSTOM_MODULES_MODE"
+    fi
+
+    if [ "$CUSTOM_MODULES_MODE" = "empty" ] && [ -f "$CUSTOM_REGISTRY" ]; then
+        info "Configuring empty Custom Tools shell (clearing default sample entries in custom-tools.registry.ts)..."
+        cat << 'EOF_REG' > "$CUSTOM_REGISTRY"
+import {Routes} from '@angular/router';
+
+export interface CustomToolEntry {
+  slug: string;
+  label: string;
+  icon: string;
+  route: string;
+  description?: string;
+}
+
+export const CUSTOM_TOOLS: CustomToolEntry[] = [];
+export const CUSTOM_ROUTES: Routes = [];
+EOF_REG
+        success "Custom Tools shell initialized in empty mode (add tools later via custom-tools.registry.ts)."
+    else
+        success "Custom Tools shell active with modules: ${AVAILABLE_MODULES[*]:-none}"
+    fi
 }
 
 configure_environment() {
@@ -617,7 +676,7 @@ EOF
 
 handle_manual_steps() {
     step 6 "Manual Steps Required"; cd "$REPO_ROOT/infrastructure"; TFVARS_FILE_PATH="$ENV_DIR/$ENV_NAME.tfvars"
-    info "Enabling required Google Cloud APIs..."; gcloud services enable cloudbuild.googleapis.com secretmanager.googleapis.com firebase.googleapis.com iap.googleapis.com identitytoolkit.googleapis.com texttospeech.googleapis.com workflows.googleapis.com sqladmin.googleapis.com --project="$GCP_PROJECT_ID"
+    info "Enabling required Google Cloud APIs..."; gcloud services enable cloudbuild.googleapis.com secretmanager.googleapis.com firebase.googleapis.com iap.googleapis.com identitytoolkit.googleapis.com texttospeech.googleapis.com speech.googleapis.com workflows.googleapis.com sqladmin.googleapis.com --project="$GCP_PROJECT_ID"
     if [ -z "$REPO_CONN_NAME" ]; then
         local PROVIDER_NAME="GitHub"
         if [[ "$REPO_HOST" == *"gitlab"* ]]; then PROVIDER_NAME="GitLab"; fi
@@ -1882,7 +1941,7 @@ main() {
         "check_prerequisites"
         "select_deployment_profile"
         "check_and_install_terraform"
-        "setup_project" "setup_repo"
+        "setup_project" "setup_repo" "configure_custom_modules"
         "configure_environment"
         "handle_manual_steps"
         "setup_firebase_app"
