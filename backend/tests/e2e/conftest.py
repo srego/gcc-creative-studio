@@ -205,22 +205,15 @@ def mock_init():
 
 @pytest.fixture(autouse=True, scope="session")
 def setup_e2e_mocks():
-    # Configure SQLAlchemy engine to use NullPool to prevent loop/thread sharing conflicts
-    from sqlalchemy.pool import NullPool
-    from sqlalchemy.ext.asyncio import create_async_engine
+    # Reuse the shared NullPool engine configured by backend/tests/conftest.py
+    # so imported references to src.database.engine stay valid.
     import src.database
     import io
     import wave
     import base64
     from unittest.mock import patch, MagicMock
 
-    test_engine = create_async_engine(
-        src.database.get_conn_string(),
-        poolclass=NullPool,
-        echo=src.database.config_service.LOG_LEVEL == "DEBUG",
-    )
-    src.database.engine = test_engine
-    src.database.async_session_local.configure(bind=test_engine)
+    src.database.async_session_local.configure(bind=src.database.engine)
 
     # Store originals
     orig_download = GcsService.download_from_gcs
@@ -250,13 +243,18 @@ def setup_e2e_mocks():
     # Apply GenAIModelSetup overrides
     orig_get_client = GenAIModelSetup.get_client
     orig_get_omni_client = GenAIModelSetup.get_omni_client
+    orig_get_global_client = GenAIModelSetup.get_global_client
+    orig_get_regional_client = GenAIModelSetup.get_regional_client
     orig_init = GenAIModelSetup.init
 
     GenAIModelSetup.get_client = classmethod(mock_get_client)
     GenAIModelSetup.get_omni_client = classmethod(mock_get_omni_client)
+    GenAIModelSetup.get_global_client = classmethod(mock_get_client)
+    GenAIModelSetup.get_regional_client = classmethod(mock_get_client)
     GenAIModelSetup.init = staticmethod(mock_init)
     GenAIModelSetup._client = mock_client_instance
     GenAIModelSetup._omni_client = mock_client_instance
+    GenAIModelSetup._global_client = mock_client_instance
 
     # Patch Vertex AI Prediction Service & Text-to-Speech
     wav_buf = io.BytesIO()
@@ -315,9 +313,12 @@ def setup_e2e_mocks():
     # Restore GenAIModelSetup
     GenAIModelSetup.get_client = orig_get_client
     GenAIModelSetup.get_omni_client = orig_get_omni_client
+    GenAIModelSetup.get_global_client = orig_get_global_client
+    GenAIModelSetup.get_regional_client = orig_get_regional_client
     GenAIModelSetup.init = orig_init
     GenAIModelSetup._client = None
     GenAIModelSetup._omni_client = None
+    GenAIModelSetup._global_client = None
 
 
 # --- 4. Authenticated Clients Fixtures ---

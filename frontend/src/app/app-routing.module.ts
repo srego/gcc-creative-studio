@@ -30,13 +30,17 @@ import {ExecutionHistoryComponent} from './workflows/execution-history/execution
 import {WorkflowEditorComponent} from './workflows/workflow-editor/workflow-editor.component';
 import {WorkflowListComponent} from './workflows/workflow-list/workflow-list.component';
 import {WorkbenchComponent} from './workbench/workbench.component';
-import {AdkAssistantComponent} from './custom/adk_assistant/adk-assistant.component';
 import {UpscaleComponent} from './upscale/upscale.component';
-import {ProjectsComponent} from './projects/projects.component';
+import {CUSTOM_ROUTES} from './custom/custom-tools.registry';
 
 const routes: Routes = [
   {path: 'login', component: LoginComponent},
-  {path: '', component: HomeComponent, canActivate: [AuthGuardService]},
+  {
+    path: '',
+    component: HomeComponent,
+    pathMatch: 'full',
+    canActivate: [AuthGuardService],
+  },
   {
     path: 'fun-templates',
     component: FunTemplatesComponent,
@@ -45,6 +49,7 @@ const routes: Routes = [
   {path: 'video', component: VideoComponent, canActivate: [AuthGuardService]},
   {path: 'vto', component: VtoComponent, canActivate: [AuthGuardService]},
   {path: 'audio', component: AudioComponent, canActivate: [AuthGuardService]},
+  ...CUSTOM_ROUTES,
   {
     path: 'workbench',
     component: WorkbenchComponent,
@@ -52,8 +57,8 @@ const routes: Routes = [
   },
   {
     path: 'projects',
-    component: ProjectsComponent,
-    canActivate: [AuthGuardService],
+    redirectTo: '/workbench',
+    pathMatch: 'full',
   },
   // When a user goes to '/gallery', show the main feed.
   {
@@ -112,11 +117,6 @@ const routes: Routes = [
   {
     path: 'imagen-upscale',
     component: UpscaleComponent,
-    canActivate: [AuthGuardService],
-  },
-  {
-    path: 'custom/adk-assistant',
-    component: AdkAssistantComponent,
     canActivate: [AuthGuardService],
   },
 ];

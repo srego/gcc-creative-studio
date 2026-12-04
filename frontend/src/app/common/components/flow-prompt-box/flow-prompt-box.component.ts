@@ -28,10 +28,15 @@ import {
   OnDestroy,
   inject,
   OnChanges,
+  SimpleChanges,
 } from '@angular/core';
 import {MatSnackBar} from '@angular/material/snack-bar';
-import {ReferenceImage} from '../../models/search.model';
-import {GenerationModelConfig} from '../../config/model-config';
+import {ReferenceImage, ReferenceVideo} from '../../models/search.model';
+import {
+  GenerationModelConfig,
+  getSupportedModelDurations,
+  isGeminiOmniModel,
+} from '../../config/model-config';
 import {MatIconModule} from '@angular/material/icon';
 import {CommonModule} from '@angular/common';
 import {FormsModule} from '@angular/forms';
@@ -59,7 +64,7 @@ export type NumPos = 1 | 2;
     MatTooltipModule,
   ],
 })
-export class FlowPromptBoxComponent implements OnInit, OnDestroy {
+export class FlowPromptBoxComponent implements OnInit, OnChanges, OnDestroy {
   private snackBar = inject(MatSnackBar);
 
   @Input() searchRequest!: any; // Keep for now, but prefer individual inputs
@@ -74,6 +79,40 @@ export class FlowPromptBoxComponent implements OnInit, OnDestroy {
     icon?: string;
   }[] = [];
   @Input() modes: {value: string; icon: string; label: string}[] = [];
+  @Input() showRewrite = true;
+  @Input() canEditReferenceImages = true;
+
+  private placeholderSignal = signal<string>('');
+  @Input() set placeholder(val: string) {
+    this.placeholderSignal.set(val || '');
+  }
+  get placeholder(): string {
+    return this.placeholderSignal();
+  }
+
+  private showAspectRatioSignal = signal<boolean>(true);
+  @Input() set showAspectRatio(val: boolean) {
+    this.showAspectRatioSignal.set(val);
+  }
+  get showAspectRatio(): boolean {
+    return this.showAspectRatioSignal();
+  }
+
+  private allowReferenceImagesSignal = signal<boolean>(false);
+  @Input() set allowReferenceImages(val: boolean) {
+    this.allowReferenceImagesSignal.set(val);
+  }
+  get allowReferenceImages(): boolean {
+    return this.allowReferenceImagesSignal();
+  }
+
+  private allowReferenceAudioSignal = signal<boolean>(false);
+  @Input() set allowReferenceAudio(val: boolean) {
+    this.allowReferenceAudioSignal.set(val);
+  }
+  get allowReferenceAudio(): boolean {
+    return this.allowReferenceAudioSignal();
+  }
 
   // --- setter inputs ---
   private _generationModels: GenerationModelConfig[] = [];
@@ -147,8 +186,14 @@ export class FlowPromptBoxComponent implements OnInit, OnDestroy {
   }>();
   @Output() toggleReferenceImagesType = new EventEmitter<boolean>();
   @Output() openVideoSelectorForReference = new EventEmitter<void>();
+  @Output() onReferenceVideoDrop = new EventEmitter<DragEvent>();
   @Output() clearReferenceVideo = new EventEmitter<Event>();
+  @Output() clearReferenceVideoItem = new EventEmitter<{
+    index: number;
+    event: Event;
+  }>();
   @Output() openAudioSelectorForReference = new EventEmitter<void>();
+  @Output() onReferenceAudioDrop = new EventEmitter<DragEvent>();
   @Output() clearReferenceAudio = new EventEmitter<Event>();
   @Output() openVideoUrlInputForReference = new EventEmitter<void>();
   @Output() clearExternalUrl = new EventEmitter<void>();
@@ -158,7 +203,15 @@ export class FlowPromptBoxComponent implements OnInit, OnDestroy {
   @Input() referenceImages: ReferenceImage[] = [];
   @Input() referenceImagesType: 'ASSET' | 'STYLE' = 'ASSET';
   @Input() referenceVideo: any | null = null;
-  @Input() referenceAudio: any | null = null;
+  @Input() referenceVideos: ReferenceVideo[] = [];
+  @Input() referenceAudio: {
+    id: number;
+    type: 'source_asset' | 'media_item';
+    name: string;
+    index?: number;
+  } | null = null;
+  @Input() isUploadingReferenceImage = false;
+  @Input() isUploadingReferenceAudio = false;
   private _externalUrl: string | null = null;
   private externalUrlSignal = signal<string | null>(null);
   @Input() set externalUrl(val: string | null) {
@@ -175,11 +228,18 @@ export class FlowPromptBoxComponent implements OnInit, OnDestroy {
   @ViewChild('settingsMenu') settingsMenu!: ElementRef;
 
   private resolutionTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  private durationTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  private hasInitialized = false;
 
   constructor(private eRef: ElementRef) {}
 
   @HostListener('document:click', ['$event'])
   clickout(event: any) {
+    const targetEl = event?.target as HTMLElement | null;
+    if (targetEl?.closest?.('.cdk-overlay-container')) {
+      return;
+    }
+
     // Close Mode Menu if clicked outside trigger and menu
     if (
       this.isModeMenuOpen() &&
@@ -237,8 +297,40 @@ export class FlowPromptBoxComponent implements OnInit, OnDestroy {
   isTextToVideo = computed(() => this.selectedMode() === 'Text to Video');
   isVideoToImage = computed(() => this.selectedMode() === 'Video to Image');
   isImageMode = computed(() => this.selectedMode().includes('Image'));
+  isAudioMode = computed(() => /audio|music|speech/i.test(this.selectedMode()));
+  effectivePlaceholder = computed(() => {
+    if (this.placeholderSignal()) return this.placeholderSignal();
+    if (this.isConcatenateVideo()) return 'Prompt not needed for concatenation';
+    if (this.isImageMode()) return 'Generate an image with text...';
+    if (this.isAudioMode()) return 'Describe the audio to generate...';
+    return 'Generate a video with text...';
+  });
   canEditImgSlot = computed(
     () => !this.isExtendVideo() && !this.isConcatenateVideo(),
+  );
+  hasAspectRatioOptions = computed(() => {
+    if (!this.showAspectRatioSignal()) return false;
+    const model = this.getSelectedModelObject();
+    return model
+      ? (model.capabilities?.supportedAspectRatios ?? []).length > 0
+      : true;
+  });
+  canShowReferenceImages = computed(() => {
+    const maxRefs =
+      this.getSelectedModelObject()?.capabilities?.maxReferenceImages ?? 0;
+    return (
+      maxRefs > 0 &&
+      (this.isIngredientsToVideo() ||
+        this.isIngredientsToImage() ||
+        this.allowReferenceImagesSignal())
+    );
+  });
+  canShowReferenceAudio = computed(
+    () =>
+      this.allowReferenceAudioSignal() &&
+      Boolean(
+        this.getSelectedModelObject()?.capabilities?.supportsAudioReference,
+      ),
   );
   hasResolutionOptions = computed(() => this.supportedResolutions().length > 0);
   hasDurationOptions = computed(
@@ -258,11 +350,40 @@ export class FlowPromptBoxComponent implements OnInit, OnDestroy {
   // --- Lifecycle Hooks ---
   ngOnInit(): void {
     this.updateSupportedResolutions();
+    this.syncSelectedDuration(true);
+    this.hasInitialized = true;
+  }
+
+  ngOnChanges(changes: SimpleChanges): void {
+    const relevantKeys = [
+      'mode',
+      'selectedGenerationModel',
+      'resolution',
+      'duration',
+      'image1Preview',
+      'image2Preview',
+    ];
+    const changedRelevant = relevantKeys.filter(key => key in changes);
+    if (changedRelevant.length === 0) {
+      return;
+    }
+
+    if ('selectedGenerationModel' in changes || 'mode' in changes) {
+      this.updateSupportedResolutions();
+    }
+
+    const isInitialChange =
+      !this.hasInitialized ||
+      changedRelevant.some(key => changes[key].isFirstChange());
+    this.syncSelectedDuration(isInitialChange);
   }
 
   ngOnDestroy(): void {
     if (this.resolutionTimeoutId) {
       clearTimeout(this.resolutionTimeoutId);
+    }
+    if (this.durationTimeoutId) {
+      clearTimeout(this.durationTimeoutId);
     }
   }
 
@@ -271,6 +392,19 @@ export class FlowPromptBoxComponent implements OnInit, OnDestroy {
   onPromptInput(event: Event) {
     const target = event.target as HTMLTextAreaElement;
     this.promptChanged.emit(target.value);
+  }
+
+  /**
+   * Handles Ctrl+Enter inside the prompt and stops it here: Home and Video
+   * also listen for Ctrl+Enter on `window`, so a bubbling event would start a
+   * second generation.
+   */
+  onPromptCtrlEnter(event: Event): void {
+    event.preventDefault();
+    event.stopPropagation();
+    if (!this.isLoading && !this.isConcatenateVideo()) {
+      this.generateClicked.emit();
+    }
   }
 
   onEditOverlayClick(num?: NumPos, index?: number, ref?: ReferenceImage): void {
@@ -308,11 +442,7 @@ export class FlowPromptBoxComponent implements OnInit, OnDestroy {
       oldMode !== '' && oldMode !== mode,
     );
 
-    const supportedDurations = this.getSelectedModelDurations();
-    if (!supportedDurations.includes(this.selectedDuration())) {
-      const longest = supportedDurations.at(-1);
-      if (longest) this.selectDuration(longest);
-    }
+    this.syncSelectedDuration(oldMode === mode);
   }
 
   selectResolution(resolution: '1K' | '2K' | '4K', model?: any) {
@@ -371,15 +501,7 @@ export class FlowPromptBoxComponent implements OnInit, OnDestroy {
     this.modelSelected.emit(model);
 
     this.updateSupportedResolutions(model);
-
-    const supportedDurations = this.getSelectedModelDurations(model);
-    if (
-      supportedDurations.length > 0 &&
-      !supportedDurations.includes(this.selectedDuration())
-    ) {
-      const longest = supportedDurations.at(-1);
-      if (longest) this.selectDuration(longest);
-    }
+    this.syncSelectedDuration(false, model);
   }
 
   selectPreset(preset: string) {
@@ -394,12 +516,7 @@ export class FlowPromptBoxComponent implements OnInit, OnDestroy {
 
   isOmniModel(model?: any): boolean {
     const activeModel = model || this.getSelectedModelObject();
-    const val = activeModel?.value;
-    return (
-      val === 'gemini-omni-flash-preview' ||
-      val === 'gemini-omni-1.1-flash-preview' ||
-      val === 'gemini-omni'
-    );
+    return isGeminiOmniModel(activeModel?.value || activeModel?.viewValue);
   }
 
   getSelectedModelResolutions(model?: any): ('1K' | '2K' | '4K')[] {
@@ -413,18 +530,65 @@ export class FlowPromptBoxComponent implements OnInit, OnDestroy {
 
   getSelectedModelDurations(model?: any): number[] {
     const activeModel = model || this.getSelectedModelObject();
-    // Non-Omni models only support shorter durations in 'Text to Video' mode.
-    // Resolutions above 1K support only the longest duration.
-    const isOmni = this.isOmniModel(activeModel);
+    const effectiveResolution =
+      (activeModel?.capabilities?.supportedResolutions?.length ?? 0) === 0
+        ? '1K'
+        : this.selectedResolution();
+    return getSupportedModelDurations(
+      activeModel,
+      this.selectedMode(),
+      effectiveResolution,
+      Boolean(this.image2Preview),
+    );
+  }
+
+  private syncSelectedDuration(suppressNotice = false, model?: any): void {
+    const supportedDurations = this.getSelectedModelDurations(model);
     if (
-      (!isOmni && !this.isTextToVideo()) ||
-      this.selectedResolution() !== '1K'
+      supportedDurations.length === 0 ||
+      supportedDurations.includes(this.selectedDuration())
     ) {
-      const longest = activeModel?.capabilities?.supportedDurations?.at(-1);
-      return longest ? [longest] : [];
+      return;
     }
 
-    return activeModel?.capabilities?.supportedDurations ?? [];
+    const fallbackDuration = supportedDurations.at(-1);
+    if (!fallbackDuration) {
+      return;
+    }
+
+    const previousDuration = this.selectedDuration();
+    this.selectedDuration.set(fallbackDuration);
+
+    if (this.durationTimeoutId) {
+      clearTimeout(this.durationTimeoutId);
+    }
+    this.durationTimeoutId = setTimeout(() => {
+      this.durationChanged.emit(fallbackDuration);
+    });
+
+    if (!suppressNotice && previousDuration > fallbackDuration) {
+      const reason =
+        this.selectedMode() === 'Frames to Video' && Boolean(this.image2Preview)
+          ? 'when using an end frame'
+          : `for ${this.selectedMode()} mode`;
+      this.snackBar.open(
+        `Duration adjusted to ${fallbackDuration}s ${reason}.`,
+        'Close',
+        {duration: 4000},
+      );
+    }
+  }
+
+  isVideoPreviewUrl(url?: string | null, defaultToVideo = false): boolean {
+    if (!url) return false;
+    if (url.startsWith('data:image/')) return false;
+    if (url.startsWith('data:video/')) return true;
+    const lowerUrl = url.toLowerCase();
+    if (lowerUrl.includes('presignedthumbnailurls')) return false;
+    const cleanPath = lowerUrl.split('?')[0].split('#')[0];
+    if (/\.(png|webp|jpg|jpeg|gif|avif|svg)$/.test(cleanPath)) return false;
+    if (/\.(mp4|mov|webm|mpeg|mpg|avi|mkv|m4v)$/.test(cleanPath)) return true;
+    return defaultToVideo;
   }
 
   private updateSupportedResolutions(model?: any, modeChanged = false) {
@@ -439,8 +603,6 @@ export class FlowPromptBoxComponent implements OnInit, OnDestroy {
       activeModel.capabilities?.supportedResolutions?.length > 1 &&
       supported.length === 1
     ) {
-      // Only show the snackbar if the dropdown is opened or mode changed (avoid spamming on init)
-      // Actually we can just show it if they selected the model manually or it's forced to change
       if (
         model ||
         modeChanged ||
@@ -454,7 +616,13 @@ export class FlowPromptBoxComponent implements OnInit, OnDestroy {
       }
     }
 
-    if (
+    if (supported.length === 0 && this.selectedResolution() !== '1K') {
+      this.selectedResolution.set('1K');
+      if (this.resolutionTimeoutId) clearTimeout(this.resolutionTimeoutId);
+      this.resolutionTimeoutId = setTimeout(() =>
+        this.resolutionChanged.emit('1K'),
+      );
+    } else if (
       supported.length > 0 &&
       !supported.includes(this.selectedResolution())
     ) {

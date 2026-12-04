@@ -14,13 +14,19 @@
  * limitations under the License.
  */
 
-import {ComponentFixture, TestBed} from '@angular/core/testing';
+import {
+  ComponentFixture,
+  TestBed,
+  fakeAsync,
+  tick,
+} from '@angular/core/testing';
+import {SimpleChange} from '@angular/core';
 import {FlowPromptBoxComponent} from './flow-prompt-box.component';
 import {MatSnackBar} from '@angular/material/snack-bar';
 import {NoopAnimationsModule} from '@angular/platform-browser/animations';
 import {MatIconTestingModule} from '@angular/material/icon/testing';
 import {By} from '@angular/platform-browser';
-import {MODEL_CONFIGS} from '../../config/model-config';
+import {isGeminiOmniModel, MODEL_CONFIGS} from '../../config/model-config';
 
 describe('FlowPromptBoxComponent', () => {
   let component: FlowPromptBoxComponent;
@@ -129,7 +135,7 @@ describe('FlowPromptBoxComponent', () => {
       expect(component.clearExternalUrl.emit).toHaveBeenCalled();
     });
 
-    it('should disable Nano Banana 2 Lite and enable Nano Banana 2 in Video to Image mode', () => {
+    it('should enable both Nano Banana 2 and Nano Banana 2 Lite in Video to Image mode', () => {
       component.generationModels = MODEL_CONFIGS;
       component.isSettingsMenuOpen.set(true);
       component.isSettingsDropdownOpen.set('model');
@@ -149,10 +155,10 @@ describe('FlowPromptBoxComponent', () => {
       );
 
       expect(nanoBanana2Btn?.nativeElement.disabled).toBeFalse();
-      expect(nanoBanana2LiteBtn?.nativeElement.disabled).toBeTrue();
+      expect(nanoBanana2LiteBtn?.nativeElement.disabled).toBeFalse();
     });
 
-    it('should not allow selecting Nano Banana 2 Lite in Video to Image mode', () => {
+    it('should allow selecting Nano Banana 2 Lite in Video to Image mode', () => {
       component.generationModels = MODEL_CONFIGS;
       const nanoBanana2Lite = MODEL_CONFIGS.find(
         m => m.value === 'gemini-3.1-flash-lite-image',
@@ -160,6 +166,59 @@ describe('FlowPromptBoxComponent', () => {
       spyOn(component.modelSelected, 'emit');
 
       component.selectInternalModel(nanoBanana2Lite);
+
+      expect(component.modelSelected.emit).toHaveBeenCalledWith(
+        nanoBanana2Lite,
+      );
+    });
+
+    it('should disable models without supportsVideoReference in Video to Image mode', () => {
+      const noVideoRefModel = {
+        value: 'legacy-image-model',
+        viewValue: 'Legacy Image Model',
+        type: 'IMAGE' as const,
+        capabilities: {
+          supportedModes: ['Text to Image' as const],
+          maxReferenceImages: 0,
+          supportedAspectRatios: ['1:1'],
+          supportedResolutions: ['1K' as const],
+          supportedDurations: [],
+          supportsVideoReference: false,
+        },
+      };
+      component.generationModels = [...MODEL_CONFIGS, noVideoRefModel];
+      component.isSettingsMenuOpen.set(true);
+      component.isSettingsDropdownOpen.set('model');
+      fixture.detectChanges();
+
+      const modelButtons = fixture.debugElement.queryAll(
+        By.css('div.max-h-80 button'),
+      );
+      const legacyBtn = modelButtons.find(btn =>
+        btn.nativeElement.textContent.includes('Legacy Image Model'),
+      );
+
+      expect(legacyBtn?.nativeElement.disabled).toBeTrue();
+    });
+
+    it('should not allow selecting a model without supportsVideoReference in Video to Image mode', () => {
+      const noVideoRefModel = {
+        value: 'legacy-image-model',
+        viewValue: 'Legacy Image Model',
+        type: 'IMAGE' as const,
+        capabilities: {
+          supportedModes: ['Text to Image' as const],
+          maxReferenceImages: 0,
+          supportedAspectRatios: ['1:1'],
+          supportedResolutions: ['1K' as const],
+          supportedDurations: [],
+          supportsVideoReference: false,
+        },
+      };
+      component.generationModels = [...MODEL_CONFIGS, noVideoRefModel];
+      spyOn(component.modelSelected, 'emit');
+
+      component.selectInternalModel(noVideoRefModel);
 
       expect(component.modelSelected.emit).not.toHaveBeenCalled();
     });
@@ -346,7 +405,7 @@ describe('FlowPromptBoxComponent', () => {
     });
 
     it('should identify omni models correctly with isOmniModel', () => {
-      component.selectedGenerationModel = 'Gemini Omni Flash';
+      component.selectedGenerationModel = 'Gemini Omni 1.2 Flash';
       expect(component.isOmniModel()).toBeTrue();
 
       component.selectedGenerationModel = 'Gemini Omni 1.1 Flash';
@@ -364,6 +423,182 @@ describe('FlowPromptBoxComponent', () => {
       component.selectDuration(10);
       expect(component.selectedDuration()).toBe(10);
       expect(component.durationChanged.emit).toHaveBeenCalledWith(10);
+    });
+
+    it('should return mode-aware durations for Gemini Omni 1.2 Flash', () => {
+      const omni12 = MODEL_CONFIGS.find(
+        m => m.value === 'gemini-omni-1.2-flash',
+      )!;
+      component.selectedGenerationModel = omni12.viewValue;
+
+      component.mode = 'Text to Video';
+      expect(component.getSelectedModelDurations()).toEqual([
+        4, 6, 8, 10, 12, 15,
+      ]);
+
+      component.mode = 'Frames to Video';
+      component.image1Preview = 'http://example.com/start.png';
+      component.image2Preview = null;
+      expect(component.getSelectedModelDurations()).toEqual([
+        4, 6, 8, 10, 12, 15,
+      ]);
+
+      // End frame alone (even without start frame) caps duration at 10s
+      component.image1Preview = null;
+      component.image2Preview = 'http://example.com/end.png';
+      expect(component.getSelectedModelDurations()).toEqual([4, 6, 8, 10]);
+
+      component.image1Preview = 'http://example.com/start.png';
+      expect(component.getSelectedModelDurations()).toEqual([4, 6, 8, 10]);
+
+      component.mode = 'Ingredients to Video';
+      expect(component.getSelectedModelDurations()).toEqual([4, 6, 8, 10]);
+
+      component.mode = 'Extend Video';
+      expect(component.getSelectedModelDurations()).toEqual([4, 6, 8, 10]);
+    });
+
+    it('should step down 15s to 10s on mode switch with snackbar, and suppress snackbar on initial bind', fakeAsync(() => {
+      const omni12 = MODEL_CONFIGS.find(
+        m => m.value === 'gemini-omni-1.2-flash',
+      )!;
+      spyOn(component.durationChanged, 'emit');
+      component.selectedGenerationModel = omni12.viewValue;
+      component.mode = 'Ingredients to Video';
+      component.duration = 15;
+
+      // Initial hydration should clamp silently without firing snackbar
+      component.ngOnChanges({
+        mode: new SimpleChange(undefined, 'Ingredients to Video', true),
+        duration: new SimpleChange(undefined, 15, true),
+      });
+      tick();
+
+      expect(component.selectedDuration()).toBe(10);
+      expect(component.durationChanged.emit).toHaveBeenCalledWith(10);
+      expect(snackBarSpy.open).not.toHaveBeenCalled();
+
+      // Subsequent user change from 15s in Text to Video -> Ingredients to Video shows snackbar
+      component.mode = 'Text to Video';
+      component.selectDuration(15);
+      snackBarSpy.open.calls.reset();
+
+      component.mode = 'Ingredients to Video';
+      component.ngOnChanges({
+        mode: new SimpleChange('Text to Video', 'Ingredients to Video', false),
+      });
+      tick();
+
+      expect(component.selectedDuration()).toBe(10);
+      expect(snackBarSpy.open).toHaveBeenCalled();
+    }));
+
+    it('should reset resolution to 1K when switching from Veo 4K to Gemini Omni 1.2 Flash', fakeAsync(() => {
+      const omni12 = MODEL_CONFIGS.find(
+        m => m.value === 'gemini-omni-1.2-flash',
+      )!;
+      spyOn(component.resolutionChanged, 'emit');
+      component.selectedResolution.set('4K');
+
+      component.selectInternalModel(omni12);
+      tick();
+
+      expect(component.selectedResolution()).toBe('1K');
+      expect(component.resolutionChanged.emit).toHaveBeenCalledWith('1K');
+    }));
+
+    it('should expose per-model reference image and video limits and never render Audio Ref', () => {
+      const omni12 = MODEL_CONFIGS.find(
+        m => m.value === 'gemini-omni-1.2-flash',
+      )!;
+      const omni11 = MODEL_CONFIGS.find(
+        m => m.value === 'gemini-omni-1.1-flash-preview',
+      )!;
+      const veo31 = MODEL_CONFIGS.find(
+        m => m.value === 'veo-3.1-generate-001',
+      )!;
+
+      component.mode = 'Ingredients to Video';
+      component.selectedGenerationModel = omni12.viewValue;
+      fixture.detectChanges();
+      expect(fixture.nativeElement.textContent).toContain('0/10');
+      expect(fixture.nativeElement.textContent).toContain('0/3');
+      expect(fixture.nativeElement.textContent).not.toContain('Audio Ref');
+
+      component.selectedGenerationModel = omni11.viewValue;
+      fixture.detectChanges();
+      expect(fixture.nativeElement.textContent).toContain('0/5');
+      expect(fixture.nativeElement.textContent).toContain('0/3');
+
+      component.selectedGenerationModel = veo31.viewValue;
+      fixture.detectChanges();
+      expect(fixture.nativeElement.textContent).toContain('0/3');
+      expect(
+        component.getSelectedModelObject()?.capabilities.maxReferenceVideos ??
+          0,
+      ).toBe(0);
+    });
+
+    it('should render video element in Extend Video Slot 1 when preview is an mp4 URL and img for thumbnails', () => {
+      component.mode = 'Extend Video';
+      component.image1Preview =
+        'https://storage.googleapis.com/b/clip.mp4?sig=1';
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('video')).not.toBeNull();
+
+      component.image1Preview =
+        'https://storage.googleapis.com/b/thumb.png?sig=1';
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector('video')).toBeNull();
+      expect(fixture.nativeElement.querySelector('img')).not.toBeNull();
+    });
+
+    it('should clamp 15s to 10s with end-frame snackbar reason when image2Preview is set alone', fakeAsync(() => {
+      const omni12 = MODEL_CONFIGS.find(
+        m => m.value === 'gemini-omni-1.2-flash',
+      )!;
+      component.selectedGenerationModel = omni12.viewValue;
+      component.mode = 'Frames to Video';
+      component.image1Preview = null;
+      component.image2Preview = null;
+      component.selectDuration(15);
+      snackBarSpy.open.calls.reset();
+
+      component.image2Preview = 'https://example.com/end.png';
+      component.ngOnChanges({
+        image2Preview: new SimpleChange(
+          null,
+          'https://example.com/end.png',
+          false,
+        ),
+      });
+      tick();
+
+      expect(component.selectedDuration()).toBe(10);
+      expect(snackBarSpy.open).toHaveBeenCalledWith(
+        'Duration adjusted to 10s when using an end frame.',
+        'Close',
+        {duration: 4000},
+      );
+    }));
+
+    it('should render movie icon placeholder without broken img when referenceVideo previewUrl is empty', () => {
+      const omni12 = MODEL_CONFIGS.find(
+        m => m.value === 'gemini-omni-1.2-flash',
+      )!;
+      component.selectedGenerationModel = omni12.viewValue;
+      component.mode = 'Ingredients to Video';
+      component.referenceVideos = [
+        {id: 101, type: 'media_item', previewUrl: '', index: 0},
+      ];
+      fixture.detectChanges();
+
+      const chipIcons = Array.from(
+        fixture.nativeElement.querySelectorAll('mat-icon'),
+      ).map((el: any) => el.textContent?.trim());
+      expect(chipIcons).toContain('movie');
+      expect(fixture.nativeElement.querySelector('img[src=""]')).toBeNull();
+      expect(fixture.nativeElement.querySelector('video')).toBeNull();
     });
   });
 
@@ -413,6 +648,195 @@ describe('FlowPromptBoxComponent', () => {
       expect(component.modelSelected.emit).toHaveBeenCalledWith(
         unsupportedModel,
       );
+    });
+  });
+
+  describe('Audio and Capability Guards', () => {
+    const lyria3Clip = MODEL_CONFIGS.find(
+      m => m.value === 'lyria-3-clip-preview',
+    )!;
+    const lyria2 = MODEL_CONFIGS.find(m => m.value === 'lyria-002')!;
+
+    beforeEach(() => {
+      component.generationModels = MODEL_CONFIGS;
+    });
+
+    it('should hide aspect ratio options when an audio model with empty supportedAspectRatios is selected', () => {
+      component.selectedGenerationModel = lyria3Clip.viewValue;
+      fixture.detectChanges();
+
+      expect(component.hasAspectRatioOptions()).toBeFalse();
+    });
+
+    it('should hide aspect ratio options when showAspectRatio is false', () => {
+      component.showAspectRatio = false;
+      fixture.detectChanges();
+
+      expect(component.hasAspectRatioOptions()).toBeFalse();
+    });
+
+    it('should hide Rewrite button when showRewrite is false', () => {
+      component.showRewrite = false;
+      fixture.detectChanges();
+
+      const buttons = fixture.debugElement.queryAll(By.css('button'));
+      const rewriteBtn = buttons.find(b =>
+        b.nativeElement.textContent.includes('Rewrite'),
+      );
+      expect(rewriteBtn).toBeUndefined();
+    });
+
+    it('should use custom placeholder when provided and audio fallback when in Music mode', () => {
+      component.mode = 'Music';
+      component.placeholder = '';
+      expect(component.effectivePlaceholder()).toBe(
+        'Describe the audio to generate...',
+      );
+
+      component.placeholder = 'Describe the music...';
+      expect(component.effectivePlaceholder()).toBe('Describe the music...');
+    });
+
+    it('should show reference images for Lyria 3 when allowReferenceImages is true and hide for Lyria 2', () => {
+      component.mode = 'Music';
+      component.allowReferenceImages = true;
+      component.canEditReferenceImages = false;
+      component.selectedGenerationModel = lyria3Clip.viewValue;
+      component.referenceImages = [
+        {previewUrl: 'https://example.com/ref.png', sourceAssetId: 1},
+      ];
+      fixture.detectChanges();
+
+      expect(component.canShowReferenceImages()).toBeTrue();
+      const editOverlays = fixture.debugElement.queryAll(
+        By.css('[matTooltip="Edit Image"]'),
+      );
+      expect(editOverlays.length).toBe(0);
+
+      component.selectedGenerationModel = lyria2.viewValue;
+      fixture.detectChanges();
+      expect(component.canShowReferenceImages()).toBeFalse();
+    });
+
+    it('should not classify Lyria models as Gemini Omni despite supportsAudioReference', () => {
+      expect(isGeminiOmniModel('lyria-002')).toBeFalse();
+      expect(isGeminiOmniModel('lyria-3-clip-preview')).toBeFalse();
+      expect(isGeminiOmniModel('lyria-3-pro-preview')).toBeFalse();
+      expect(isGeminiOmniModel('Lyria 3 Clip Preview')).toBeFalse();
+      expect(isGeminiOmniModel('gemini-omni-1.2-flash')).toBeTrue();
+    });
+
+    it('should NOT show Audio Ref slot in Ingredients to Video mode even for Gemini Omni', () => {
+      const omni12 = MODEL_CONFIGS.find(
+        m => m.value === 'gemini-omni-1.2-flash',
+      )!;
+      component.mode = 'Ingredients to Video';
+      component.selectedGenerationModel = omni12.viewValue;
+      component.allowReferenceAudio = false;
+      fixture.detectChanges();
+
+      expect(component.canShowReferenceAudio()).toBeFalse();
+    });
+
+    it('should render Audio Ref slot for both Lyria 3 and Lyria 2 when allowReferenceAudio is true and emit drop/select/clear events', () => {
+      const chirp = MODEL_CONFIGS.find(m => m.value === 'chirp_3')!;
+      spyOn(component.openAudioSelectorForReference, 'emit');
+      spyOn(component.onReferenceAudioDrop, 'emit');
+      spyOn(component.clearReferenceAudio, 'emit');
+
+      component.mode = 'Music';
+      component.allowReferenceAudio = true;
+      component.selectedGenerationModel = lyria2.viewValue;
+      fixture.detectChanges();
+
+      // Shown even for Lyria 2 where canShowReferenceImages() is false
+      expect(component.canShowReferenceImages()).toBeFalse();
+      expect(component.canShowReferenceAudio()).toBeTrue();
+      const audioLabel = fixture.debugElement
+        .queryAll(By.css('span.text-\\[8px\\]'))
+        .find(el => el.nativeElement.textContent.trim() === 'Audio Ref');
+      expect(audioLabel).toBeTruthy();
+
+      const audioSlot = audioLabel!.parent!;
+      audioSlot.triggerEventHandler('click', {});
+      expect(component.openAudioSelectorForReference.emit).toHaveBeenCalled();
+
+      const dropEvt = {
+        preventDefault: jasmine.createSpy('preventDefault'),
+      } as unknown as DragEvent;
+      audioSlot.triggerEventHandler('drop', dropEvt);
+      expect(dropEvt.preventDefault).toHaveBeenCalled();
+      expect(component.onReferenceAudioDrop.emit).toHaveBeenCalledWith(dropEvt);
+
+      // Hidden for TTS models without supportsAudioReference
+      component.selectedGenerationModel = chirp.viewValue;
+      fixture.detectChanges();
+      expect(component.canShowReferenceAudio()).toBeFalse();
+    });
+  });
+
+  describe('Ctrl+Enter in the prompt', () => {
+    let windowKeydown: jasmine.Spy;
+
+    beforeEach(() => {
+      windowKeydown = jasmine.createSpy('windowKeydown');
+      window.addEventListener('keydown', windowKeydown);
+    });
+
+    afterEach(() => {
+      window.removeEventListener('keydown', windowKeydown);
+    });
+
+    function pressCtrlEnter(): KeyboardEvent {
+      const textarea = fixture.debugElement.query(By.css('textarea'))
+        .nativeElement as HTMLTextAreaElement;
+      const event = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      textarea.dispatchEvent(event);
+      return event;
+    }
+
+    it('emits generateClicked once and keeps the event away from window listeners', () => {
+      const emitSpy = spyOn(component.generateClicked, 'emit');
+
+      const event = pressCtrlEnter();
+
+      expect(emitSpy).toHaveBeenCalledTimes(1);
+      expect(event.defaultPrevented).toBeTrue();
+      expect(windowKeydown).not.toHaveBeenCalled();
+    });
+
+    it('emits generateClicked on Cmd+Enter (metaKey: true) as well', () => {
+      const emitSpy = spyOn(component.generateClicked, 'emit');
+      const textarea = fixture.debugElement.query(By.css('textarea'))
+        .nativeElement as HTMLTextAreaElement;
+      const event = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        metaKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+
+      textarea.dispatchEvent(event);
+
+      expect(emitSpy).toHaveBeenCalledTimes(1);
+      expect(event.defaultPrevented).toBeTrue();
+      expect(windowKeydown).not.toHaveBeenCalled();
+    });
+
+    it('does not emit while loading and still stops propagation', () => {
+      component.isLoading = true;
+      fixture.detectChanges();
+      const emitSpy = spyOn(component.generateClicked, 'emit');
+
+      pressCtrlEnter();
+
+      expect(emitSpy).not.toHaveBeenCalled();
+      expect(windowKeydown).not.toHaveBeenCalled();
     });
   });
 });

@@ -26,6 +26,7 @@ variable "apis_to_enable" {
     "aiplatform.googleapis.com",
     "firestore.googleapis.com",
     "texttospeech.googleapis.com",
+    "speech.googleapis.com",            # Required for Closed Captioning (Chirp 3 STT v2)
     "workflows.googleapis.com",
     "drive.googleapis.com",
     "servicenetworking.googleapis.com", # Required for Private VPC Peering (Cloud SQL)
@@ -44,7 +45,7 @@ variable "custom_domain" {
 variable "application_secrets" {
   type        = set(string)
   description = "The list of application secret identifiers required by the backend application layer."
-  default     = ["agent_engine_resource_name", "agent_engine_user_auth_token_key", "GOOGLE_TOKEN_AUDIENCE", "GOOGLE_CLIENT_ID"]
+  default     = ["agent_engine_resource_name", "agent_engine_user_auth_token_key", "workflow_token_encryption_key", "GOOGLE_TOKEN_AUDIENCE", "GOOGLE_CLIENT_ID"]
 }
 
 variable "frontend_secrets" {

@@ -16,7 +16,7 @@ from typing import Annotated, Literal
 from urllib.parse import urlparse
 
 from fastapi import Query
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, PositiveInt, field_validator, model_validator
 
 from src.common.media_utils import extract_youtube_video_id
 
@@ -44,6 +44,13 @@ class CreateImagenDto(BaseDto):
     workspace_id: int = Field(
         ge=1,
         description="The ID of the workspace for this generation.",
+    )
+    context_workspace_id: PositiveInt | None = Field(
+        default=None,
+        description=(
+            "Optional shared workspace ID providing context such as brand "
+            "guidelines while outputting to the user's personal workspace."
+        ),
     )
 
     metadata_generation_model: GenerationModelEnum | str | None = Field(
@@ -138,6 +145,14 @@ class CreateImagenDto(BaseDto):
         default=None,
         description="Optional external URL (e.g. YouTube video URL) for Video to Image generation.",
     )
+    folder_id: PositiveInt | None = Field(
+        default=None,
+        description="Optional gallery folder (same workspace) to save the generated media into. Defaults to the root folder.",
+    )
+    parent_media_item_id: PositiveInt | None = Field(
+        default=None,
+        description="Optional parent media item ID to link this generation into its revision stack.",
+    )
 
     @field_validator("external_url")
     @classmethod
@@ -184,7 +199,6 @@ class CreateImagenDto(BaseDto):
     ) -> GenerationModelEnum:
         """Ensures that only supported generation models for imagen are used."""
         valid_generation_models = [
-            GenerationModelEnum.IMAGEN_4_UPSCALE_PREVIEW,
             GenerationModelEnum.GEMINI_2_5_FLASH_IMAGE_PREVIEW,
             GenerationModelEnum.GEMINI_2_5_FLASH_IMAGE,
             GenerationModelEnum.GEMINI_3_PRO_IMAGE_PREVIEW,

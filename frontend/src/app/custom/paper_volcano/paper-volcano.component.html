@@ -1,0 +1,1865 @@
+<!--
+ Copyright 2026 Google LLC
+
+ Licensed under the Apache License, Version 2.0 (the "License");
+ you may not use this file except in compliance with the License.
+ You may obtain a copy of the License at
+
+     http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+-->
+
+<div class="pv-shell" [attr.data-theme]="labTheme()">
+  <!-- SINGLE SLIM TOP BAR -->
+  <header class="pv-header">
+    <div class="pv-container pv-nav-bar">
+      <div class="pv-brand">
+        <span class="pv-brand-mark">NB3</span>
+        <div class="pv-brand-title">
+          <span>Nano Banana 3</span>
+          <span class="pv-pill-badge">Early Access</span>
+        </div>
+      </div>
+
+      <!-- 4 Execution Modes + Global Reset All -->
+      <div class="pv-nav-center">
+        <div class="pv-seg-group" role="tablist">
+          <button
+            type="button"
+            *ngFor="let tool of studioTools"
+            class="pv-seg-btn"
+            [class.active]="activeTool() === tool.id"
+            (click)="selectTool(tool.id)"
+          >
+            <mat-icon class="pv-seg-icon">{{ tool.icon }}</mat-icon>
+            <span>{{ tool.label }}</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          class="pv-reset-all-btn"
+          [class.confirming]="confirmResetAll()"
+          [disabled]="isGenerating() || !canResetAnySection()"
+          [matTooltip]="
+            confirmResetAll()
+              ? 'Click again to clear all 4 tabs'
+              : 'Reset all 4 tabs (clears images, layers, masks, and prompts)'
+          "
+          (click)="onResetAllClick()"
+        >
+          <mat-icon>{{ confirmResetAll() ? 'warning_amber' : 'restart_alt' }}</mat-icon>
+          <span>{{ confirmResetAll() ? 'Confirm Reset All?' : 'Reset All' }}</span>
+        </button>
+      </div>
+
+      <div class="pv-nav-right">
+        <button
+          type="button"
+          class="pv-icon-btn"
+          (click)="toggleTheme()"
+          [matTooltip]="labTheme() === 'dark' ? 'Switch to Light Theme' : 'Switch to Dark Theme'"
+        >
+          <mat-icon>{{ labTheme() === 'dark' ? 'light_mode' : 'dark_mode' }}</mat-icon>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- DIRECTLY INTO 70 / 30 EXECUTION STUDIO -->
+  <main class="pv-container pv-main">
+    <div class="pv-workspace-grid">
+      <!-- ==================== LEFT 70%: INTERACTIVE CANVAS STAGE ==================== -->
+      <div class="pv-stage-card">
+        <div class="pv-stage-bar">
+          <div class="pv-stage-bar-left">
+            <span class="pv-stage-title">
+              {{
+                activeTool() === 'generate'
+                  ? 'Canvas'
+                  : activeTool() === 'mask-edit'
+                    ? 'Binary Mask Editor'
+                    : activeTool() === 'layers'
+                      ? (layersToolMode() === 'layers' ? 'Layer Composite' : 'Object Cutouts & Masks')
+                      : 'Clean Upscale Compare'
+              }}
+            </span>
+
+            <span class="pv-meta-pill" *ngIf="lastResponse() as res">
+              {{ formatLatency(res.latency_ms) }}
+              <ng-container *ngIf="(activeTool() === 'generate' ? displayedGenerateArtifact() : primaryArtifact()) as art">
+                <ng-container *ngIf="art.width && art.height">
+                  · {{ art.width }}×{{ art.height }}
+                </ng-container>
+                <ng-container *ngIf="art.size_bytes">
+                  · {{ formatBytes(art.size_bytes) }}
+                </ng-container>
+              </ng-container>
+            </span>
+
+            <span
+              class="pv-drift-pill"
+              *ngIf="activeTool() === 'mask-edit' && lastResponse()?.unmasked_pixel_drift !== null && lastResponse()?.unmasked_pixel_drift !== undefined"
+              matTooltip="Empirical mean RGB difference (0–255) outside the painted mask"
+            >
+              Unmasked Drift: {{ lastResponse()?.unmasked_pixel_drift }} / 255
+            </span>
+          </div>
+
+          <div class="pv-stage-bar-right">
+            <span class="pv-zoom-hint">Click image to zoom</span>
+            <button
+              type="button"
+              class="pv-reset-btn"
+              *ngIf="canResetCurrentSection()"
+              [disabled]="isGenerating()"
+              matTooltip="Clear images, layer names, and output for this section"
+              (click)="resetCurrentSection()"
+            >
+              <mat-icon>restart_alt</mat-icon>
+              <span>Reset</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="pv-stage-body">
+          <!-- Status Banners -->
+          <div *ngIf="isLoadingFromGallery()" class="pv-generating-banner">
+            <mat-spinner diameter="20"></mat-spinner>
+            <div>
+              <strong>Restoring saved assets from Media Gallery...</strong>
+              <span>
+                Loading stored PNG layers from Cloud Storage without re-generating.
+              </span>
+            </div>
+          </div>
+
+          <div *ngIf="isGenerating()" class="pv-generating-banner">
+            <mat-spinner diameter="20"></mat-spinner>
+            <div>
+              <strong>Running Nano Banana 3...</strong>
+              <span>
+                Elapsed {{ elapsedSeconds() }}s · Multi-layer and 4K/8K runs typically take 15–45s.
+              </span>
+            </div>
+          </div>
+
+          <div *ngIf="errorMessage()" class="pv-error-banner">
+            <mat-icon>error_outline</mat-icon>
+            <span>{{ errorMessage() }}</span>
+          </div>
+
+          <div *ngIf="activeSavedRecord() as savedRec" class="pv-success-banner">
+            <mat-icon>check_circle</mat-icon>
+            <span>{{ savedRec.message }}</span>
+            <a
+              *ngIf="savedRec.mediaItemId"
+              [routerLink]="['/gallery', savedRec.mediaItemId]"
+              class="pv-inline-link"
+            >
+              Open in Media Gallery →
+            </a>
+          </div>
+
+          <!-- ==================== TOOL 1: GENERATE & REFINE ==================== -->
+          <ng-container *ngIf="activeTool() === 'generate'">
+            <!-- Stage Toolbar (only visible when relevant!) -->
+            <div
+              class="pv-ctrl-row"
+              *ngIf="turnHistory().length > 0 || (transparentBg() && displayedGenerateArtifact())"
+            >
+              <div class="pv-ctrl-group" *ngIf="turnHistory().length > 0">
+                <button
+                  type="button"
+                  *ngFor="let entry of turnHistory(); let i = index"
+                  class="pv-chip pv-chip-sm"
+                  [class.active]="activeTurnIdx() === i"
+                  (click)="activeTurnIdx.set(i)"
+                >
+                  Turn {{ entry.turnIndex }}
+                </button>
+                <label
+                  class="pv-check-pill"
+                  *ngIf="turnHistory().length > 1 && activeTurnIdx() > 0"
+                >
+                  <input
+                    type="checkbox"
+                    [checked]="compareWithTurn1()"
+                    (change)="compareWithTurn1.set(!compareWithTurn1())"
+                  />
+                  <span>Compare w/ Turn 1</span>
+                </label>
+              </div>
+
+              <!-- Transparent Background Inspector (only when the displayed turn has transparency) -->
+              <div
+                class="pv-ctrl-group"
+                *ngIf="displayedGenerateIsTransparent() && displayedGenerateArtifact()"
+              >
+                <span class="pv-ctrl-label">Preview BG:</span>
+                <button
+                  type="button"
+                  class="pv-chip pv-chip-sm"
+                  [class.active]="genBackdrop() === 'transparent'"
+                  (click)="genBackdrop.set('transparent')"
+                >
+                  Transparent
+                </button>
+                <button
+                  type="button"
+                  class="pv-chip pv-chip-sm"
+                  [class.active]="genBackdrop() === 'white'"
+                  (click)="genBackdrop.set('white')"
+                >
+                  White
+                </button>
+                <button
+                  type="button"
+                  class="pv-chip pv-chip-sm"
+                  [class.active]="genBackdrop() === 'black'"
+                  (click)="genBackdrop.set('black')"
+                >
+                  Black
+                </button>
+                <label
+                  class="pv-backdrop-color-pill"
+                  [class.active]="genBackdrop() === 'custom'"
+                  matTooltip="Preview on any brand hex color"
+                >
+                  <input
+                    type="color"
+                    [ngModel]="genBackdropColor()"
+                    (ngModelChange)="genBackdropColor.set($event); genBackdrop.set('custom')"
+                  />
+                  <span>Color</span>
+                </label>
+              </div>
+
+              <!-- Input Guide Compare Toggle (when a reference / floorplan is attached) -->
+              <div
+                class="pv-seg-group pv-seg-sm"
+                *ngIf="referenceImages().length > 0 && displayedGenerateArtifact()"
+              >
+                <button
+                  type="button"
+                  class="pv-seg-btn"
+                  [class.active]="compareInputMode() === 'off'"
+                  (click)="compareInputMode.set('off')"
+                >
+                  Output
+                </button>
+                <button
+                  type="button"
+                  class="pv-seg-btn"
+                  [class.active]="compareInputMode() === 'blend'"
+                  (click)="compareInputMode.set('blend')"
+                >
+                  Overlay Blend
+                </button>
+                <button
+                  type="button"
+                  class="pv-seg-btn"
+                  [class.active]="compareInputMode() === 'wipe'"
+                  (click)="compareInputMode.set('wipe')"
+                >
+                  Split Wipe
+                </button>
+              </div>
+            </div>
+
+            <!-- Main Canvas Output -->
+            <ng-container *ngIf="displayedGenerateArtifact() as art; else emptyCanvas">
+              <!-- Input Guide Overlay Blend -->
+              <ng-container
+                *ngIf="compareInputMode() === 'blend' && referenceImages().length > 0; else checkWipe"
+              >
+                <div class="pv-canvas-frame pv-stack-stage">
+                  <img
+                    [src]="referenceImages()[0].previewUrl"
+                    alt="Reference Guide"
+                    class="pv-base-img"
+                  />
+                  <img
+                    [src]="art.data_url"
+                    alt="Generated Output"
+                    class="pv-stack-layer pv-zoomable"
+                    [style.opacity]="compareInputVal() / 100"
+                    (click)="openLightbox(art.data_url, 'Generated Output')"
+                  />
+                  <span class="pv-corner-tag left">Reference Input</span>
+                  <span class="pv-corner-tag right">
+                    Output ({{ compareInputVal() }}%)
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  class="pv-range-slider"
+                  [ngModel]="compareInputVal()"
+                  (ngModelChange)="compareInputVal.set(+$event)"
+                />
+              </ng-container>
+
+              <!-- Input Guide Split Wipe -->
+              <ng-template #checkWipe>
+                <ng-container
+                  *ngIf="compareInputMode() === 'wipe' && referenceImages().length > 0; else standardOutput"
+                >
+                  <div
+                    class="pv-split-box pv-draggable"
+                    (pointerdown)="startSplitDrag($event, 'compare')"
+                  >
+                    <img [src]="referenceImages()[0].previewUrl" alt="Reference Input" />
+                    <div
+                      class="pv-split-overlay"
+                      [style.clipPath]="'inset(0 ' + (100 - compareInputVal()) + '% 0 0)'"
+                    >
+                      <img [src]="art.data_url" alt="Generated Output" />
+                    </div>
+                    <div class="pv-split-line" [style.left.%]="compareInputVal()"></div>
+                    <div class="pv-split-handle" [style.left.%]="compareInputVal()">↔</div>
+                    <span class="pv-corner-tag left">Output</span>
+                    <span class="pv-corner-tag right">Reference Input</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    class="pv-range-slider"
+                    [ngModel]="compareInputVal()"
+                    (ngModelChange)="compareInputVal.set(+$event)"
+                  />
+                </ng-container>
+              </ng-template>
+
+              <!-- Standard / Transparent / Turn-Compare Output -->
+              <ng-template #standardOutput>
+                <div
+                  class="pv-turn-grid"
+                  [class.two-col]="compareWithTurn1() && turnHistory().length > 1 && activeTurnIdx() > 0"
+                >
+                  <div
+                    *ngIf="compareWithTurn1() && turnHistory().length > 1 && activeTurnIdx() > 0"
+                    class="pv-canvas-frame"
+                    [class.pv-trans-stage]="turn1IsTransparent()"
+                    [class.pv-checkerboard]="turn1IsTransparent() && genBackdrop() === 'transparent'"
+                    [class.pv-bg-white]="turn1IsTransparent() && genBackdrop() === 'white'"
+                    [class.pv-bg-black]="turn1IsTransparent() && genBackdrop() === 'black'"
+                    [style.backgroundColor]="turn1IsTransparent() && genBackdrop() === 'custom' ? genBackdropColor() : null"
+                  >
+                    <img
+                      [src]="turnHistory()[0].artifact.data_url"
+                      alt="Turn 1"
+                      class="pv-zoomable"
+                      [class.pv-trans-img]="turn1IsTransparent()"
+                      (click)="openLightbox(turnHistory()[0].artifact.data_url, 'Turn 1')"
+                    />
+                    <span class="pv-corner-tag left">Turn 1</span>
+                  </div>
+
+                  <div
+                    class="pv-canvas-frame"
+                    [class.pv-trans-stage]="displayedGenerateIsTransparent()"
+                    [class.pv-checkerboard]="displayedGenerateIsTransparent() && genBackdrop() === 'transparent'"
+                    [class.pv-bg-white]="displayedGenerateIsTransparent() && genBackdrop() === 'white'"
+                    [class.pv-bg-black]="displayedGenerateIsTransparent() && genBackdrop() === 'black'"
+                    [style.backgroundColor]="displayedGenerateIsTransparent() && genBackdrop() === 'custom' ? genBackdropColor() : null"
+                  >
+                    <img
+                      *ngIf="art.data_url"
+                      [src]="art.data_url"
+                      [alt]="art.label"
+                      class="pv-zoomable"
+                      [class.pv-trans-img]="displayedGenerateIsTransparent()"
+                      (click)="openLightbox(art.data_url, activeTurnEntry()?.prompt || 'Generated Output')"
+                    />
+                    <span class="pv-corner-tag right" *ngIf="art.width && art.height">
+                      {{ art.width }}×{{ art.height }}
+                    </span>
+                  </div>
+                </div>
+              </ng-template>
+
+              <!-- Grounding Citations (when Web/Image search returned sources) -->
+              <div
+                *ngIf="lastResponse() as res"
+                class="pv-grounding-box"
+                [class.hidden]="!res.grounding_sources.length && !res.search_queries.length"
+              >
+                <div *ngIf="res.search_queries.length" class="pv-tag-row">
+                  <span class="pv-ctrl-label">Queries:</span>
+                  <span *ngFor="let q of res.search_queries" class="pv-tag-pill">
+                    {{ q }}
+                  </span>
+                </div>
+                <div *ngIf="res.grounding_sources.length" class="pv-source-list">
+                  <a
+                    *ngFor="let s of res.grounding_sources"
+                    [href]="s.uri"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="pv-source-chip"
+                  >
+                    {{ s.title }} ↗
+                  </a>
+                </div>
+              </div>
+
+              <!-- Direct GCS URI readout when 8K or direct GCS write ran -->
+              <div class="pv-code-box pv-mt-12" *ngIf="art.gcs_uri">
+                <strong>Cloud Storage:</strong> {{ art.gcs_uri }}
+              </div>
+            </ng-container>
+          </ng-container>
+
+          <!-- ==================== TOOL 2: MASK EDIT ==================== -->
+          <ng-container *ngIf="activeTool() === 'mask-edit'">
+            <div class="pv-ctrl-row">
+              <div class="pv-seg-group pv-seg-sm">
+                <button
+                  type="button"
+                  class="pv-seg-btn"
+                  [class.active]="maskStageMode() === 'paint'"
+                  (click)="maskStageMode.set('paint')"
+                >
+                  Paint Mask
+                </button>
+                <button
+                  type="button"
+                  class="pv-seg-btn"
+                  [disabled]="!primaryArtifact()"
+                  [class.active]="maskStageMode() === 'wipe'"
+                  (click)="maskStageMode.set('wipe')"
+                >
+                  Before ↔ After
+                </button>
+                <button
+                  type="button"
+                  class="pv-seg-btn"
+                  [disabled]="!maskPreviewDataUrl()"
+                  [class.active]="maskStageMode() === 'binary'"
+                  (click)="maskStageMode.set('binary')"
+                >
+                  Binary Mask
+                </button>
+                <button
+                  type="button"
+                  class="pv-seg-btn"
+                  [disabled]="!primaryArtifact()"
+                  [class.active]="maskStageMode() === 'result'"
+                  (click)="maskStageMode.set('result')"
+                >
+                  Final Output
+                </button>
+              </div>
+            </div>
+
+            <!-- Brush Controls -->
+            <div
+              class="pv-brush-bar"
+              *ngIf="maskStageMode() === 'paint' && primaryImage()"
+            >
+              <label class="pv-brush-size">
+                <span>Brush: {{ maskBrushSize() }}px</span>
+                <input
+                  type="range"
+                  min="10"
+                  max="120"
+                  [ngModel]="maskBrushSize()"
+                  (ngModelChange)="maskBrushSize.set(+$event)"
+                />
+              </label>
+
+              <div class="pv-mask-swatches" matTooltip="Visual overlay color (does not affect the mask)">
+                <span class="pv-ctrl-label">Tint:</span>
+                <button
+                  type="button"
+                  class="pv-mask-dot pv-mask-dot-cyan"
+                  [class.active]="maskOverlayColor() === 'cyan'"
+                  matTooltip="Cyan overlay (best on warm/red images)"
+                  (click)="setMaskOverlayColor('cyan')"
+                ></button>
+                <button
+                  type="button"
+                  class="pv-mask-dot pv-mask-dot-magenta"
+                  [class.active]="maskOverlayColor() === 'magenta'"
+                  matTooltip="Magenta overlay (best on blue/green images)"
+                  (click)="setMaskOverlayColor('magenta')"
+                ></button>
+                <button
+                  type="button"
+                  class="pv-mask-dot pv-mask-dot-lime"
+                  [class.active]="maskOverlayColor() === 'lime'"
+                  matTooltip="Lime overlay"
+                  (click)="setMaskOverlayColor('lime')"
+                ></button>
+                <button
+                  type="button"
+                  class="pv-mask-dot pv-mask-dot-white"
+                  [class.active]="maskOverlayColor() === 'white'"
+                  matTooltip="White overlay (best on dark images)"
+                  (click)="setMaskOverlayColor('white')"
+                ></button>
+              </div>
+
+              <div class="pv-ctrl-group">
+                <button type="button" class="pv-chip pv-chip-sm" (click)="undoMaskStroke()">
+                  Undo
+                </button>
+                <button type="button" class="pv-chip pv-chip-sm" (click)="invertMask()">
+                  Invert
+                </button>
+                <button type="button" class="pv-chip pv-chip-sm" (click)="resetMaskCanvas()">
+                  Clear
+                </button>
+              </div>
+            </div>
+
+            <!-- Paint Canvas -->
+            <ng-container *ngIf="maskStageMode() === 'paint'">
+              <div
+                *ngIf="primaryImage() as base; else emptyCanvas"
+                class="pv-mask-canvas-wrap pv-checkerboard"
+              >
+                <img
+                  #maskBaseImg
+                  [src]="base.previewUrl"
+                  alt="Base Image"
+                  class="pv-base-img"
+                  (load)="onMaskBaseLoaded()"
+                />
+                <canvas
+                  #maskCanvas
+                  class="pv-mask-canvas"
+                  (pointerdown)="onMaskPointerDown($event)"
+                  (pointermove)="onMaskPointerMove($event)"
+                  (pointerup)="onMaskPointerUp()"
+                  (pointerleave)="onMaskPointerUp()"
+                ></canvas>
+                <span class="pv-corner-tag left">Paint over the region to edit</span>
+              </div>
+            </ng-container>
+
+            <!-- Before / After Wipe -->
+            <ng-container *ngIf="maskStageMode() === 'wipe' && primaryArtifact() as art">
+              <div
+                *ngIf="primaryImage() as base"
+                class="pv-split-box pv-draggable pv-checkerboard"
+                (pointerdown)="startSplitDrag($event, 'mask')"
+              >
+                <img [src]="art.data_url" alt="Mask-Edited Result" />
+                <div
+                  class="pv-split-overlay pv-checkerboard"
+                  [style.clipPath]="'inset(0 ' + (100 - maskSplitPct()) + '% 0 0)'"
+                >
+                  <img [src]="base.previewUrl" alt="Base Image" />
+                </div>
+                <div class="pv-split-line" [style.left.%]="maskSplitPct()"></div>
+                <div class="pv-split-handle" [style.left.%]="maskSplitPct()">↔</div>
+                <span class="pv-corner-tag left">Base Image</span>
+                <span class="pv-corner-tag right">Mask-Edited</span>
+              </div>
+              <input
+                type="range"
+                min="0"
+                max="100"
+                class="pv-range-slider"
+                [ngModel]="maskSplitPct()"
+                (ngModelChange)="maskSplitPct.set(+$event)"
+              />
+            </ng-container>
+
+            <!-- Binary Mask View -->
+            <div
+              *ngIf="maskStageMode() === 'binary' && maskPreviewDataUrl() as mUrl"
+              class="pv-canvas-frame"
+            >
+              <img
+                [src]="mUrl"
+                alt="Binary Mask"
+                class="pv-zoomable"
+                (click)="openLightbox(mUrl, 'Binary Mask (White = Edit Region)')"
+              />
+              <span class="pv-corner-tag left">Binary MASK</span>
+            </div>
+
+            <!-- Final Output -->
+            <div
+              *ngIf="maskStageMode() === 'result' && primaryArtifact() as art"
+              class="pv-canvas-frame pv-checkerboard"
+            >
+              <img
+                [src]="art.data_url"
+                alt="Mask-Edited Output"
+                class="pv-zoomable"
+                (click)="openLightbox(art.data_url, 'Mask-Edited Output')"
+              />
+            </div>
+          </ng-container>
+
+          <!-- ==================== TOOL 3: LAYERS & CUTOUTS ==================== -->
+          <ng-container *ngIf="activeTool() === 'layers'">
+            <div class="pv-ctrl-row">
+              <div class="pv-seg-group pv-seg-sm">
+                <button
+                  type="button"
+                  class="pv-seg-btn"
+                  [class.active]="layersToolMode() === 'layers'"
+                  (click)="layersToolMode.set('layers')"
+                >
+                  Editable Layers
+                </button>
+                <button
+                  type="button"
+                  class="pv-seg-btn"
+                  [class.active]="layersToolMode() === 'segmentation'"
+                  (click)="layersToolMode.set('segmentation')"
+                >
+                  Extract Objects
+                </button>
+              </div>
+
+              <!-- Sub-controls for Editable Layers output -->
+              <div
+                class="pv-seg-group pv-seg-sm"
+                *ngIf="layersToolMode() === 'layers' && lastResponse()?.artifacts?.length"
+              >
+                <button
+                  type="button"
+                  class="pv-seg-btn"
+                  [class.active]="layersStageMode() === 'stacked'"
+                  (click)="layersStageMode.set('stacked')"
+                >
+                  Composite
+                </button>
+                <button
+                  type="button"
+                  class="pv-seg-btn"
+                  [class.active]="layersStageMode() === 'exploded'"
+                  (click)="layersStageMode.set('exploded')"
+                >
+                  Exploded ({{ lastResponse()!.artifacts.length }})
+                </button>
+                <button
+                  type="button"
+                  class="pv-seg-btn"
+                  *ngIf="primaryImage()"
+                  [class.active]="layersStageMode() === 'original'"
+                  (click)="layersStageMode.set('original')"
+                >
+                  Original
+                </button>
+              </div>
+
+              <!-- Sub-controls for Segmentation output -->
+              <div
+                class="pv-seg-group pv-seg-sm"
+                *ngIf="layersToolMode() === 'segmentation' && lastResponse()?.artifacts?.length"
+              >
+                <button
+                  type="button"
+                  class="pv-seg-btn"
+                  [class.active]="segSideMode() === 'cutout'"
+                  (click)="segSideMode.set('cutout')"
+                >
+                  RGBA Cutout
+                </button>
+                <button
+                  type="button"
+                  class="pv-seg-btn"
+                  [class.active]="segSideMode() === 'binary'"
+                  (click)="segSideMode.set('binary')"
+                >
+                  Binary Mask
+                </button>
+              </div>
+            </div>
+
+            <!-- Editable Layers View -->
+            <ng-container *ngIf="layersToolMode() === 'layers'">
+              <ng-container *ngIf="lastResponse() as res; else layersEmpty">
+                <div
+                  class="pv-ctrl-row"
+                  *ngIf="res.artifacts.length"
+                >
+                  <div class="pv-ctrl-group">
+                    <div *ngFor="let art of res.artifacts" class="pv-check-pill pv-layer-pill">
+                      <input
+                        type="checkbox"
+                        [checked]="!hiddenLayerIndices()[art.index]"
+                        (change)="toggleLayerVisibility(art.index)"
+                      />
+                      <ng-container *ngIf="editingLayerIdx() === art.index; else layerLabelDisplay">
+                        <input
+                          type="text"
+                          class="pv-inline-rename"
+                          [ngModel]="editingLayerDraft()"
+                          (ngModelChange)="editingLayerDraft.set($event)"
+                          (keydown.enter)="commitRenameLayer(art)"
+                          (keydown.escape)="cancelRenameLayer()"
+                          (blur)="commitRenameLayer(art)"
+                          placeholder="Layer name"
+                          autofocus
+                        />
+                      </ng-container>
+                      <ng-template #layerLabelDisplay>
+                        <span
+                          class="pv-layer-label-text"
+                          (dblclick)="startRenameLayer(art, $event)"
+                          matTooltip="Double-click or click pencil to rename (syncs to Gallery)"
+                        >
+                          {{ art.label }}
+                        </span>
+                        <button
+                          type="button"
+                          class="pv-rename-btn"
+                          matTooltip="Rename layer"
+                          (click)="startRenameLayer(art, $event)"
+                        >
+                          <mat-icon>edit</mat-icon>
+                        </button>
+                      </ng-template>
+                    </div>
+                  </div>
+
+                  <div class="pv-ctrl-group" *ngIf="layersStageMode() === 'stacked'">
+                    <span
+                      class="pv-ctrl-label"
+                      matTooltip="Replaces the opaque Background layer with a clean surface behind your foreground layers"
+                    >
+                      Backdrop:
+                    </span>
+                    <button
+                      type="button"
+                      class="pv-chip pv-chip-sm"
+                      [class.active]="layersBackdrop() === 'original'"
+                      (click)="selectLayersBackdrop('original')"
+                    >
+                      Original
+                    </button>
+                    <button
+                      type="button"
+                      class="pv-chip pv-chip-sm"
+                      [class.active]="layersBackdrop() === 'transparent'"
+                      (click)="selectLayersBackdrop('transparent')"
+                    >
+                      Transparent
+                    </button>
+                    <button
+                      type="button"
+                      class="pv-chip pv-chip-sm"
+                      [class.active]="layersBackdrop() === 'white'"
+                      (click)="selectLayersBackdrop('white')"
+                    >
+                      White
+                    </button>
+                    <button
+                      type="button"
+                      class="pv-chip pv-chip-sm"
+                      [class.active]="layersBackdrop() === 'black'"
+                      (click)="selectLayersBackdrop('black')"
+                    >
+                      Black
+                    </button>
+                    <label
+                      class="pv-backdrop-color-pill"
+                      [class.active]="layersBackdrop() === 'custom'"
+                      matTooltip="Test foreground layers over any custom brand color"
+                    >
+                      <input
+                        type="color"
+                        [ngModel]="layersBackdropColor()"
+                        (ngModelChange)="selectLayersBackdrop('custom', $event)"
+                      />
+                      <span>Color</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div
+                  *ngIf="layersStageMode() === 'original' && primaryImage() as orig"
+                  class="pv-canvas-frame"
+                >
+                  <img
+                    [src]="orig.previewUrl"
+                    [alt]="orig.label"
+                    class="pv-zoomable"
+                    (click)="openLightbox(orig.previewUrl, 'Original Source Image')"
+                  />
+                </div>
+
+                <div *ngIf="layersStageMode() === 'exploded'" class="pv-exploded-grid">
+                  <div
+                    *ngFor="let art of res.artifacts"
+                    class="pv-exploded-tile"
+                    [class.dimmed]="hiddenLayerIndices()[art.index]"
+                  >
+                    <img
+                      *ngIf="art.data_url"
+                      [src]="art.data_url"
+                      [alt]="art.label"
+                      class="pv-checkerboard pv-zoomable"
+                      (click)="openLightbox(art.data_url, art.label)"
+                    />
+                    <div class="pv-exploded-foot">
+                      <ng-container *ngIf="editingLayerIdx() === art.index; else explodedLabel">
+                        <input
+                          type="text"
+                          class="pv-inline-rename pv-inline-rename-full"
+                          [ngModel]="editingLayerDraft()"
+                          (ngModelChange)="editingLayerDraft.set($event)"
+                          (keydown.enter)="commitRenameLayer(art)"
+                          (keydown.escape)="cancelRenameLayer()"
+                          (blur)="commitRenameLayer(art)"
+                          autofocus
+                        />
+                      </ng-container>
+                      <ng-template #explodedLabel>
+                        <span
+                          class="pv-cap"
+                          (dblclick)="startRenameLayer(art, $event)"
+                          matTooltip="Double-click to rename layer"
+                        >
+                          {{ art.label }}
+                        </span>
+                      </ng-template>
+                      <div class="pv-mini-actions">
+                        <button
+                          type="button"
+                          class="pv-mini-btn"
+                          matTooltip="Rename layer (saves to Gallery)"
+                          (click)="startRenameLayer(art, $event)"
+                        >
+                          <mat-icon>edit</mat-icon>
+                        </button>
+                        <button
+                          type="button"
+                          class="pv-mini-btn"
+                          matTooltip="Send this layer to Mask Edit"
+                          (click)="handoffToTool('mask-edit', art)"
+                        >
+                          <mat-icon>brush</mat-icon>
+                        </button>
+                        <button
+                          type="button"
+                          class="pv-mini-btn"
+                          matTooltip="Send this layer to Clean Upscale"
+                          (click)="handoffToTool('upscale', art)"
+                        >
+                          <mat-icon>aspect_ratio</mat-icon>
+                        </button>
+                        <button
+                          type="button"
+                          class="pv-mini-btn"
+                          matTooltip="Download PNG layer"
+                          (click)="downloadArtifactFile(res.run_id, art)"
+                        >
+                          <mat-icon>download</mat-icon>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  *ngIf="layersStageMode() === 'stacked' && res.artifacts.length"
+                  class="pv-canvas-frame pv-stack-stage"
+                  [class.pv-checkerboard]="layersBackdrop() === 'transparent'"
+                  [class.pv-bg-white]="layersBackdrop() === 'white'"
+                  [class.pv-bg-black]="layersBackdrop() === 'black'"
+                  [style.backgroundColor]="layersBackdrop() === 'custom' ? layersBackdropColor() : null"
+                >
+                  <img
+                    *ngIf="res.artifacts[0]?.data_url as spacerSrc"
+                    [src]="spacerSrc"
+                    alt=""
+                    class="pv-stack-spacer"
+                  />
+                  <img
+                    *ngFor="let art of res.artifacts; let idx = index"
+                    [src]="art.data_url"
+                    [alt]="art.label"
+                    class="pv-stack-layer"
+                    [style.zIndex]="idx + 1"
+                    [style.opacity]="isLayerVisible(art) ? 1 : 0"
+                  />
+                </div>
+              </ng-container>
+            </ng-container>
+
+            <!-- Extract Objects View -->
+            <ng-container *ngIf="layersToolMode() === 'segmentation'">
+              <ng-container *ngIf="activeSegArtifact() as segArt; else layersEmpty">
+                <div class="pv-ctrl-group pv-mb-12" *ngIf="lastResponse() as res">
+                  <button
+                    type="button"
+                    *ngFor="let art of res.artifacts; let i = index"
+                    class="pv-chip pv-chip-sm"
+                    [class.active]="segSelectedIdx() === i"
+                    (click)="segSelectedIdx.set(i)"
+                  >
+                    {{ art.label }}
+                  </button>
+                </div>
+
+                <div class="pv-seg-layout">
+                  <div class="pv-canvas-frame" *ngIf="primaryImage() as srcImg">
+                    <img
+                      [src]="srcImg.previewUrl"
+                      alt="Source"
+                      class="pv-zoomable"
+                      (click)="openLightbox(srcImg.previewUrl, 'Source Image')"
+                    />
+                    <span class="pv-corner-tag left">Source</span>
+                  </div>
+                  <div class="pv-seg-side">
+                    <div
+                      class="pv-canvas-frame"
+                      [class.pv-checkerboard]="segSideMode() === 'cutout'"
+                    >
+                      <img
+                        *ngIf="segSideMode() === 'cutout' && segArt.data_url"
+                        [src]="segArt.data_url"
+                        [alt]="segArt.label"
+                        class="pv-zoomable"
+                        (click)="openLightbox(segArt.data_url, segArt.label)"
+                      />
+                      <img
+                        *ngIf="segSideMode() === 'binary' && (segArt.mask_data_url || segArt.data_url)"
+                        [src]="segArt.mask_data_url || segArt.data_url"
+                        [alt]="segArt.label + ' Mask'"
+                        class="pv-zoomable"
+                        (click)="openLightbox(segArt.mask_data_url || segArt.data_url, segArt.label + ' Mask')"
+                      />
+                    </div>
+                    <div class="pv-seg-meta">
+                      <span>{{ segArt.label }}</span>
+                      <button
+                        type="button"
+                        class="pv-mini-btn"
+                        *ngIf="lastResponse() as res"
+                        (click)="downloadArtifactFile(res.run_id, segArt)"
+                      >
+                        <mat-icon>download</mat-icon>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </ng-container>
+            </ng-container>
+
+            <ng-template #layersEmpty>
+              <div *ngIf="primaryImage() as src; else emptyCanvas" class="pv-canvas-frame">
+                <img
+                  [src]="src.previewUrl"
+                  [alt]="src.label"
+                  class="pv-zoomable"
+                  (click)="openLightbox(src.previewUrl, src.label)"
+                />
+                <span class="pv-corner-tag left">Source Ready</span>
+              </div>
+            </ng-template>
+          </ng-container>
+
+          <!-- ==================== TOOL 4: CLEAN UPSCALE ==================== -->
+          <ng-container *ngIf="activeTool() === 'upscale'">
+            <div class="pv-ctrl-row" *ngIf="primaryArtifact()">
+              <span class="pv-ctrl-label">
+                Drag slider to inspect sharpness &amp; text fidelity
+              </span>
+              <button
+                type="button"
+                class="pv-chip pv-chip-sm"
+                [class.active]="upscaleZoom4x()"
+                (click)="upscaleZoom4x.set(!upscaleZoom4x())"
+              >
+                {{ upscaleZoom4x() ? 'Reset Full Frame' : '4× Center Zoom' }}
+              </button>
+            </div>
+
+            <ng-container *ngIf="primaryArtifact() as art; else upscaleEmpty">
+              <div
+                *ngIf="primaryImage() as orig; else singleOut"
+                class="pv-split-box pv-draggable"
+                (pointerdown)="startSplitDrag($event, 'upscale')"
+              >
+                <img
+                  [src]="art.data_url"
+                  alt="Upscaled Output"
+                  [class.pv-zoom-4x]="upscaleZoom4x()"
+                />
+                <div
+                  class="pv-split-overlay"
+                  [style.clipPath]="'inset(0 ' + (100 - upscaleSplitPct()) + '% 0 0)'"
+                >
+                  <img
+                    [src]="orig.previewUrl"
+                    alt="Original"
+                    [class.pv-zoom-4x]="upscaleZoom4x()"
+                  />
+                </div>
+                <div class="pv-split-line" [style.left.%]="upscaleSplitPct()"></div>
+                <div class="pv-split-handle" [style.left.%]="upscaleSplitPct()">↔</div>
+                <span class="pv-corner-tag left">Original</span>
+                <span class="pv-corner-tag right">{{ upscaleTarget() }} Clean Upscale</span>
+              </div>
+              <input
+                *ngIf="primaryImage()"
+                type="range"
+                min="0"
+                max="100"
+                class="pv-range-slider"
+                [ngModel]="upscaleSplitPct()"
+                (ngModelChange)="upscaleSplitPct.set(+$event)"
+              />
+              <div class="pv-code-box pv-mt-12" *ngIf="art.gcs_uri">
+                <strong>Cloud Storage:</strong> {{ art.gcs_uri }}
+              </div>
+            </ng-container>
+
+            <ng-template #upscaleEmpty>
+              <div *ngIf="primaryImage() as src; else emptyCanvas" class="pv-canvas-frame">
+                <img
+                  [src]="src.previewUrl"
+                  [alt]="src.label"
+                  class="pv-zoomable"
+                  (click)="openLightbox(src.previewUrl, src.label)"
+                />
+                <span class="pv-corner-tag left">Source Ready for {{ upscaleTarget() }} Upscale</span>
+              </div>
+            </ng-template>
+
+            <ng-template #singleOut>
+              <div class="pv-canvas-frame" *ngIf="primaryArtifact() as art">
+                <img
+                  [src]="art.data_url"
+                  alt="Upscaled Output"
+                  class="pv-zoomable"
+                  (click)="openLightbox(art.data_url, 'Clean Upscale Output')"
+                />
+              </div>
+            </ng-template>
+          </ng-container>
+
+          <!-- Clean Minimal Empty Canvas -->
+          <ng-template #emptyCanvas>
+            <div class="pv-empty-stage">
+              <div class="pv-empty-icon">
+                <mat-icon>
+                  {{
+                    activeTool() === 'generate'
+                      ? 'auto_awesome'
+                      : activeTool() === 'mask-edit'
+                        ? 'brush'
+                        : activeTool() === 'layers'
+                          ? 'layers'
+                          : 'aspect_ratio'
+                  }}
+                </mat-icon>
+              </div>
+              <p class="pv-empty-text">
+                {{
+                  activeTool() === 'generate'
+                    ? 'Enter a prompt (and optional reference images) on the right to generate.'
+                    : activeTool() === 'mask-edit'
+                      ? 'Upload or pick a Base Image on the right to paint a mask.'
+                      : activeTool() === 'layers'
+                        ? 'Upload or pick an image on the right to split into layers or cutouts.'
+                        : 'Upload or pick an image on the right for lossless 2K / 4K / 8K upscaling.'
+                }}
+              </p>
+            </div>
+          </ng-template>
+
+          <!-- 1-Click Workflow Handoff & Gallery Action Bar -->
+          <div
+            class="pv-stage-actions"
+            *ngIf="(activeTool() === 'generate' ? displayedGenerateArtifact() : primaryArtifact()) as activeArt"
+          >
+            <div class="pv-ctrl-group">
+              <!-- Save to Gallery + Optional Folder Picker -->
+              <ng-container *ngIf="!activeSavedRecord(); else savedBtnState">
+                <div class="pv-popover-anchor">
+                  <button
+                    type="button"
+                    class="pv-btn-outline pv-folder-trigger"
+                    [disabled]="isSavingToGallery()"
+                    matTooltip="Choose or create a Media Gallery folder before saving"
+                    (click)="toggleFolderMenu()"
+                  >
+                    <mat-icon>folder</mat-icon>
+                    <span class="pv-folder-label">{{ selectedSaveFolderName() }}</span>
+                    <mat-icon class="pv-caret-sm">
+                      {{ folderMenuOpen() ? 'expand_more' : 'expand_less' }}
+                    </mat-icon>
+                  </button>
+
+                  <div class="pv-action-popover" *ngIf="folderMenuOpen()">
+                    <div class="pv-popover-head">Save Destination Folder</div>
+                    <div class="pv-folder-list">
+                      <button
+                        type="button"
+                        class="pv-folder-option"
+                        [class.active]="selectedSaveFolderId() === null"
+                        (click)="selectSaveFolder(null, 'All Media')"
+                      >
+                        <mat-icon>home</mat-icon>
+                        <span>All Media (Root)</span>
+                      </button>
+                      <button
+                        type="button"
+                        *ngFor="let f of folderOptions()"
+                        class="pv-folder-option"
+                        [class.active]="selectedSaveFolderId() === f.id"
+                        [style.paddingLeft.px]="10 + f.depth * 14"
+                        (click)="selectSaveFolder(f.id, f.path)"
+                      >
+                        <mat-icon>folder</mat-icon>
+                        <span>{{ f.name }}</span>
+                      </button>
+                    </div>
+                    <div class="pv-folder-create">
+                      <span class="pv-folder-create-hint">
+                        New folder in {{ selectedSaveFolderName() }}:
+                      </span>
+                      <div class="pv-folder-create-row">
+                        <input
+                          type="text"
+                          class="pv-folder-input"
+                          [ngModel]="newFolderName()"
+                          (ngModelChange)="newFolderName.set($event)"
+                          (keydown.enter)="createAndSelectSaveFolder()"
+                          placeholder="e.g. Q4 Brand Campaign"
+                        />
+                        <button
+                          type="button"
+                          class="pv-folder-create-btn"
+                          [disabled]="!newFolderName().trim() || isCreatingFolder()"
+                          (click)="createAndSelectSaveFolder()"
+                        >
+                          {{ isCreatingFolder() ? '...' : 'Create' }}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  class="pv-btn-primary"
+                  [disabled]="isSavingToGallery() || !activeRunId()"
+                  (click)="saveCurrentRunToGallery()"
+                >
+                  <mat-icon>bookmark_add</mat-icon>
+                  <span>
+                    {{
+                      isSavingToGallery()
+                        ? 'Saving...'
+                        : activeArtifactCount() > 1
+                          ? 'Save All ' + activeArtifactCount() + ' to Gallery'
+                          : 'Save to Gallery'
+                    }}
+                  </span>
+                </button>
+              </ng-container>
+
+              <ng-template #savedBtnState>
+                <button type="button" class="pv-btn-saved" disabled>
+                  <mat-icon>check_circle</mat-icon>
+                  <span>
+                    {{
+                      activeArtifactCount() > 1
+                        ? 'Saved ' + activeArtifactCount() + ' to Gallery'
+                        : 'Saved to Gallery'
+                    }}
+                  </span>
+                </button>
+                <a
+                  *ngIf="activeSavedRecord()?.mediaItemId as mid"
+                  [routerLink]="['/gallery', mid]"
+                  class="pv-btn-outline pv-btn-link"
+                >
+                  <mat-icon>open_in_new</mat-icon>
+                  <span>Open in Gallery</span>
+                </a>
+              </ng-template>
+
+              <!-- Apply Edited Output Back into Active Layers Stack -->
+              <div
+                class="pv-popover-anchor"
+                *ngIf="(activeTool() === 'mask-edit' || activeTool() === 'generate') && availableLayers().length > 0 && activeRunId()"
+              >
+                <button
+                  type="button"
+                  class="pv-btn-accent"
+                  [disabled]="isApplyingToLayers()"
+                  (click)="toggleApplyToLayersMenu()"
+                >
+                  <mat-icon>layers</mat-icon>
+                  <span>
+                    {{ isApplyingToLayers() ? 'Applying...' : 'Apply to Layers' }}
+                  </span>
+                  <mat-icon class="pv-caret-sm">
+                    {{ applyToLayersMenuOpen() ? 'expand_more' : 'expand_less' }}
+                  </mat-icon>
+                </button>
+
+                <div class="pv-action-popover pv-popover-wide" *ngIf="applyToLayersMenuOpen()">
+                  <div class="pv-popover-head">Apply Output to Active Layers</div>
+                  <button
+                    type="button"
+                    class="pv-apply-option"
+                    (click)="applyCurrentOutputToLayers('add')"
+                  >
+                    <strong>Add as New Layer (A/B Compare)</strong>
+                    <span>
+                      Inserts above edited layers &amp; hides originals so untouched layers (like text) stay on top.
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    class="pv-apply-option"
+                    (click)="applyCurrentOutputToLayers('replace')"
+                  >
+                    <strong>Replace Edited Layers</strong>
+                    <span>
+                      Swaps out the edited layers in place while keeping untouched layers on top.
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                class="pv-btn-outline"
+                *ngIf="activeRunId()"
+                (click)="downloadCurrentOutput(activeArt)"
+              >
+                <mat-icon>{{ activeArtifactCount() > 1 ? 'folder_zip' : 'download' }}</mat-icon>
+                <span>
+                  {{
+                    activeArtifactCount() > 1
+                      ? 'Download All (' + activeArtifactCount() + ' PNGs .zip)'
+                      : 'Download PNG'
+                  }}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                class="pv-btn-outline"
+                *ngIf="activeTool() !== 'mask-edit'"
+                (click)="handoffToTool('mask-edit')"
+              >
+                <mat-icon>brush</mat-icon>
+                <span>Mask Edit →</span>
+              </button>
+
+              <button
+                type="button"
+                class="pv-btn-outline"
+                *ngIf="activeTool() !== 'layers'"
+                (click)="handoffToTool('layers')"
+              >
+                <mat-icon>layers</mat-icon>
+                <span>{{ availableLayers().length > 0 ? 'Re-split Layers →' : 'Layers →' }}</span>
+              </button>
+
+              <button
+                type="button"
+                class="pv-btn-outline"
+                *ngIf="activeTool() !== 'upscale'"
+                (click)="handoffToTool('upscale')"
+              >
+                <mat-icon>aspect_ratio</mat-icon>
+                <span>
+                  {{
+                    activeTool() === 'layers' && layersStageMode() === 'stacked'
+                      ? 'Upscale Composite →'
+                      : 'Upscale →'
+                  }}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== RIGHT 30%: EXECUTION CONTROLS ==================== -->
+      <div class="pv-panel-stack">
+        <div class="pv-panel-card">
+          <!-- ===== SOURCE / REFERENCE IMAGE SLOTS ===== -->
+          <!-- Primary Image (for Mask Edit, Layers, Upscale) -->
+          <div class="pv-input-section" *ngIf="activeTool() !== 'generate'">
+            <div class="pv-field-row">
+              <span class="pv-field-label">
+                {{
+                  activeTool() === 'mask-edit'
+                    ? 'Base Image'
+                    : 'Source Image'
+                }}
+              </span>
+              <div class="pv-mini-actions">
+                <label class="pv-mini-chip">
+                  <mat-icon>upload</mat-icon>
+                  <span>Upload</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    hidden
+                    (change)="onFileInputChange($event, 'primary')"
+                  />
+                </label>
+                <button
+                  type="button"
+                  class="pv-mini-chip"
+                  (click)="openGalleryPicker('primary')"
+                >
+                  <mat-icon>photo_library</mat-icon>
+                  <span>Gallery</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Mask Edit & Clean Upscale: Interactive Active Layers Dropdown Picker -->
+            <div
+              class="pv-upscale-layer-picker"
+              *ngIf="(activeTool() === 'mask-edit' || activeTool() === 'upscale') && availableLayers().length > 0"
+            >
+              <button
+                type="button"
+                class="pv-layer-dropdown-trigger"
+                [class.active]="activeLayerPickerSourceMode() === 'layers'"
+                (click)="toggleActiveLayerPicker()"
+              >
+                <div class="pv-dropdown-left">
+                  <mat-icon class="pv-dropdown-icon">layers</mat-icon>
+                  <span class="pv-dropdown-text">
+                    {{
+                      activeLayerPickerSourceMode() === 'layers'
+                        ? 'Active Layers (' + activeLayerPickerIncludedCount() + ' of ' + availableLayers().length + ' included)'
+                        : 'Select from Active Layers (' + availableLayers().length + ')'
+                    }}
+                  </span>
+                </div>
+                <mat-icon class="pv-dropdown-caret">
+                  {{ activeLayerPickerOpen() ? 'expand_less' : 'expand_more' }}
+                </mat-icon>
+              </button>
+
+              <div class="pv-layer-dropdown-menu" *ngIf="activeLayerPickerOpen()">
+                <div class="pv-layer-dropdown-list">
+                  <div
+                    *ngFor="let layer of availableLayers()"
+                    class="pv-layer-dropdown-item"
+                    [class.selected]="activeLayerPickerIncludedIndices()[layer.index]"
+                  >
+                    <label class="pv-layer-dropdown-check">
+                      <input
+                        type="checkbox"
+                        [checked]="!!activeLayerPickerIncludedIndices()[layer.index]"
+                        (change)="toggleActiveToolLayer(layer.index)"
+                      />
+                      <img
+                        *ngIf="layer.data_url"
+                        [src]="layer.data_url"
+                        [alt]="layer.label"
+                        class="pv-layer-thumb pv-checkerboard"
+                      />
+                      <span class="pv-layer-dropdown-name">{{ layer.label }}</span>
+                    </label>
+                    <button
+                      type="button"
+                      class="pv-solo-btn"
+                      [matTooltip]="activeTool() === 'mask-edit' ? 'Mask-edit only this layer' : 'Upscale only this layer'"
+                      (click)="soloActiveToolLayer(layer.index)"
+                    >
+                      Only
+                    </button>
+                  </div>
+                </div>
+
+                <div class="pv-layer-dropdown-bg">
+                  <span class="pv-ctrl-label">Backdrop:</span>
+                  <button
+                    type="button"
+                    class="pv-chip pv-chip-sm"
+                    [class.active]="activeLayerPickerBackdrop() === 'original'"
+                    (click)="setActiveToolLayerBackdrop('original')"
+                  >
+                    Original
+                  </button>
+                  <button
+                    type="button"
+                    class="pv-chip pv-chip-sm"
+                    [class.active]="activeLayerPickerBackdrop() === 'transparent'"
+                    (click)="setActiveToolLayerBackdrop('transparent')"
+                  >
+                    Transparent
+                  </button>
+                  <button
+                    type="button"
+                    class="pv-chip pv-chip-sm"
+                    [class.active]="activeLayerPickerBackdrop() === 'white'"
+                    (click)="setActiveToolLayerBackdrop('white')"
+                  >
+                    White
+                  </button>
+                  <button
+                    type="button"
+                    class="pv-chip pv-chip-sm"
+                    [class.active]="activeLayerPickerBackdrop() === 'black'"
+                    (click)="setActiveToolLayerBackdrop('black')"
+                  >
+                    Black
+                  </button>
+                  <label
+                    class="pv-backdrop-color-pill"
+                    [class.active]="activeLayerPickerBackdrop() === 'custom'"
+                    matTooltip="Composite layers over any custom hex color"
+                  >
+                    <input
+                      type="color"
+                      [ngModel]="activeLayerPickerCustomColor()"
+                      (ngModelChange)="setActiveToolLayerCustomColor($event)"
+                    />
+                    <span>Color</span>
+                  </label>
+                </div>
+
+                <div class="pv-layer-dropdown-foot">
+                  <button
+                    type="button"
+                    class="pv-link-btn"
+                    (click)="selectAllActiveToolLayers()"
+                  >
+                    Include All
+                  </button>
+                  <button
+                    type="button"
+                    class="pv-link-btn"
+                    (click)="syncActiveToolWithLayersTab()"
+                  >
+                    Match Layers Tab
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div *ngIf="primaryImage() as img" class="pv-img-chip">
+              <img [src]="img.previewUrl" [alt]="img.label" />
+              <span class="pv-img-name">{{ img.label }}</span>
+              <button
+                type="button"
+                class="pv-img-rm"
+                (click)="removePrimaryImage()"
+              >
+                <mat-icon>close</mat-icon>
+              </button>
+            </div>
+          </div>
+
+          <!-- Optional External Mask Upload (Mask Edit only) -->
+          <div class="pv-input-section" *ngIf="activeTool() === 'mask-edit'">
+            <div class="pv-field-row">
+              <span class="pv-field-label">Binary Mask (paint on canvas or upload)</span>
+              <label class="pv-mini-chip">
+                <mat-icon>upload</mat-icon>
+                <span>Upload Mask</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  hidden
+                  (change)="onFileInputChange($event, 'mask')"
+                />
+              </label>
+            </div>
+            <div *ngIf="maskImage() as mImg" class="pv-img-chip">
+              <img [src]="mImg.previewUrl" [alt]="mImg.label" />
+              <span class="pv-img-name">{{ mImg.label }}</span>
+              <button type="button" class="pv-img-rm" (click)="removeMaskImage()">
+                <mat-icon>close</mat-icon>
+              </button>
+            </div>
+          </div>
+
+          <!-- Reference Images (Generate & Mask Edit) -->
+          <div
+            class="pv-input-section"
+            *ngIf="activeTool() === 'generate' || activeTool() === 'mask-edit'"
+          >
+            <div class="pv-field-row">
+              <span class="pv-field-label">
+                {{
+                  activeTool() === 'mask-edit'
+                    ? 'Reference Object / SKU (Optional)'
+                    : 'References / Layout / Font (Optional, up to 14)'
+                }}
+              </span>
+              <div class="pv-mini-actions">
+                <label class="pv-mini-chip">
+                  <mat-icon>add_photo_alternate</mat-icon>
+                  <span>Upload</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    hidden
+                    (change)="onFileInputChange($event, 'reference')"
+                  />
+                </label>
+                <button
+                  type="button"
+                  class="pv-mini-chip"
+                  (click)="openGalleryPicker('reference')"
+                >
+                  <mat-icon>photo_library</mat-icon>
+                  <span>Gallery</span>
+                </button>
+              </div>
+            </div>
+
+            <div *ngFor="let ref of referenceImages()" class="pv-img-chip">
+              <img [src]="ref.previewUrl" [alt]="ref.label" />
+              <span class="pv-img-name">{{ ref.label }}</span>
+              <button
+                type="button"
+                class="pv-img-rm"
+                (click)="removeReferenceImage(ref.id)"
+              >
+                <mat-icon>close</mat-icon>
+              </button>
+            </div>
+          </div>
+
+          <!-- Layer / Object List Input (Layers & Cutouts) -->
+          <div
+            class="pv-input-section"
+            *ngIf="activeTool() === 'layers' && layersToolMode() === 'layers'"
+          >
+            <label class="pv-field-label" for="pv-layers-names">
+              Layer Names (optional, comma-separated)
+            </label>
+            <input
+              id="pv-layers-names"
+              type="text"
+              class="pv-text-input"
+              [ngModel]="layerNamesInput()"
+              (ngModelChange)="layerNamesInput.set($event)"
+              placeholder="Empty Room Shell, Sofa, Table, Lamp, Plant"
+            />
+          </div>
+
+          <div
+            class="pv-input-section"
+            *ngIf="activeTool() === 'layers' && layersToolMode() === 'segmentation'"
+          >
+            <label class="pv-field-label" for="pv-obj-names">
+              Objects to Isolate (comma-separated)
+            </label>
+            <input
+              id="pv-obj-names"
+              type="text"
+              class="pv-text-input"
+              [ngModel]="objectNamesInput()"
+              (ngModelChange)="objectNamesInput.set($event)"
+              placeholder="Latte Cup, Croissant Plate, Notebook, Fern"
+            />
+          </div>
+
+          <!-- ===== PROMPT TEXTAREA (All modes except Clean Upscale) ===== -->
+          <div class="pv-input-section" *ngIf="activeTool() !== 'upscale'">
+            <label class="pv-field-label" for="pv-prompt-box">
+              {{
+                activeTool() === 'generate' && turnHistory().length > 0
+                  ? 'Turn ' + (turnHistory().length + 1) + ' Refinement Prompt'
+                  : activeTool() === 'mask-edit'
+                    ? 'Edit Instruction (inside masked region)'
+                    : activeTool() === 'layers'
+                      ? 'Prompt (optional — smart default applied if blank)'
+                      : 'Prompt'
+              }}
+            </label>
+            <textarea
+              id="pv-prompt-box"
+              rows="4"
+              class="pv-textarea"
+              [ngModel]="prompt()"
+              (ngModelChange)="prompt.set($event)"
+              [placeholder]="
+                activeTool() === 'generate' && turnHistory().length > 0
+                  ? 'Describe what to change while keeping the scene/subject consistent...'
+                  : activeTool() === 'mask-edit'
+                    ? 'Replace the masked area with...'
+                    : activeTool() === 'layers'
+                      ? 'Leave blank for automatic decomposition, or specify exact layers/objects...'
+                      : 'Describe the image to create, edit, or render from your reference...'
+              "
+            ></textarea>
+          </div>
+
+          <!-- ===== CORE MODEL SETTINGS ===== -->
+          <!-- Clean Upscale Target -->
+          <div class="pv-input-section" *ngIf="activeTool() === 'upscale'">
+            <label class="pv-field-label" for="pv-upscale-target">
+              Target Resolution (Lossless Upscale)
+            </label>
+            <select
+              id="pv-upscale-target"
+              class="pv-select"
+              [ngModel]="upscaleTarget()"
+              (ngModelChange)="upscaleTarget.set($event)"
+            >
+              <option value="2K">2K Clean Upscale</option>
+              <option value="4K">4K Clean Upscale</option>
+              <option value="8K">8K Clean Upscale (Direct GCS)</option>
+            </select>
+          </div>
+
+          <!-- Resolution / Aspect / Thinking (Non-Upscale) -->
+          <div class="pv-two-col pv-input-section" *ngIf="activeTool() !== 'upscale'">
+            <div>
+              <label class="pv-field-label" for="pv-thinking">Thinking</label>
+              <select
+                id="pv-thinking"
+                class="pv-select"
+                [ngModel]="thinkingLevel()"
+                (ngModelChange)="thinkingLevel.set($event)"
+              >
+                <option value="HIGH">HIGH (Best Fidelity)</option>
+                <option value="MEDIUM">MEDIUM (Balanced)</option>
+                <option value="MINIMAL">MINIMAL (Fastest)</option>
+              </select>
+            </div>
+
+            <div>
+              <label class="pv-field-label" for="pv-size">Size</label>
+              <select
+                id="pv-size"
+                class="pv-select"
+                [ngModel]="activeTool() !== 'generate' && sizeMode() === 'exact' ? '1K' : sizeMode()"
+                (ngModelChange)="sizeMode.set($event)"
+              >
+                <option value="1K">1K</option>
+                <option value="2K">2K</option>
+                <option value="4K">4K</option>
+                <option value="8K">8K (Direct GCS)</option>
+                <option value="exact" *ngIf="activeTool() === 'generate'">
+                  Exact W×H Pixels
+                </option>
+              </select>
+            </div>
+
+            <div *ngIf="!(activeTool() === 'generate' && sizeMode() === 'exact')">
+              <label class="pv-field-label" for="pv-aspect">Aspect Ratio</label>
+              <select
+                id="pv-aspect"
+                class="pv-select"
+                [ngModel]="aspectRatio()"
+                (ngModelChange)="aspectRatio.set($event)"
+              >
+                <option *ngFor="let ar of aspectRatios" [value]="ar">
+                  {{ ar }}
+                </option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Exact Custom Pixel Controls (when Size = Exact W×H) -->
+          <div
+            class="pv-subpanel pv-input-section"
+            *ngIf="activeTool() === 'generate' && sizeMode() === 'exact'"
+          >
+            <div class="pv-ctrl-group pv-mb-8">
+              <button
+                type="button"
+                *ngFor="let p of exactPixelPresets"
+                class="pv-chip pv-chip-sm"
+                [class.active]="exactWidth() === p.width && exactHeight() === p.height"
+                (click)="selectExactPreset(p.width, p.height)"
+              >
+                {{ p.label }}
+              </button>
+            </div>
+            <div class="pv-two-col">
+              <div>
+                <label class="pv-field-label" for="pv-w">Width (512–2048)</label>
+                <input
+                  id="pv-w"
+                  type="number"
+                  min="512"
+                  max="2048"
+                  class="pv-text-input"
+                  [ngModel]="exactWidth()"
+                  (ngModelChange)="exactWidth.set(+$event)"
+                />
+              </div>
+              <div>
+                <label class="pv-field-label" for="pv-h">Height (512–2048)</label>
+                <input
+                  id="pv-h"
+                  type="number"
+                  min="512"
+                  max="2048"
+                  class="pv-text-input"
+                  [ngModel]="exactHeight()"
+                  (ngModelChange)="exactHeight.set(+$event)"
+                />
+              </div>
+            </div>
+          </div>
+
+          <!-- Precision Feature Toggle Chips (Generate & Refine) -->
+          <div class="pv-ctrl-group pv-mb-12" *ngIf="activeTool() === 'generate'">
+            <button
+              type="button"
+              class="pv-chip pv-chip-sm"
+              [class.active]="transparentBg()"
+              (click)="transparentBg.set(!transparentBg())"
+            >
+              Transparent BG
+            </button>
+            <button
+              type="button"
+              class="pv-chip pv-chip-sm"
+              [class.active]="enableHexColor()"
+              (click)="enableHexColor.set(!enableHexColor())"
+            >
+              Brand #HEX
+            </button>
+            <button
+              type="button"
+              class="pv-chip pv-chip-sm"
+              [class.active]="enableGrounding()"
+              (click)="enableGrounding.set(!enableGrounding())"
+            >
+              Web / URL Grounding
+            </button>
+          </div>
+
+          <!-- Brand #HEX Subpanel -->
+          <div
+            class="pv-subpanel pv-input-section"
+            *ngIf="activeTool() === 'generate' && enableHexColor()"
+          >
+            <div class="pv-hex-row pv-mb-8">
+              <input
+                type="color"
+                class="pv-color-picker"
+                [ngModel]="targetHex()"
+                (ngModelChange)="targetHex.set($event)"
+              />
+              <input
+                type="text"
+                class="pv-text-input"
+                [ngModel]="targetHex()"
+                (ngModelChange)="targetHex.set($event)"
+                placeholder="#1B365D"
+              />
+            </div>
+            <div class="pv-ctrl-group">
+              <button
+                type="button"
+                *ngFor="let sw of brandSwatches"
+                class="pv-swatch-btn"
+                [class.active]="targetHex().toUpperCase() === sw.hex.toUpperCase()"
+                (click)="selectBrandSwatch(sw.hex)"
+              >
+                <span class="pv-swatch-dot" [style.background]="sw.hex"></span>
+                <span>{{ sw.label }}</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Web & URL Grounding Subpanel -->
+          <div
+            class="pv-subpanel pv-input-section"
+            *ngIf="activeTool() === 'generate' && enableGrounding()"
+          >
+            <label class="pv-field-label" for="pv-url-box">
+              Brand / Reference URL (optional)
+            </label>
+            <input
+              id="pv-url-box"
+              type="url"
+              class="pv-text-input pv-mb-8"
+              [ngModel]="sourceUrl()"
+              (ngModelChange)="sourceUrl.set($event)"
+              placeholder="https://example.com/"
+            />
+            <div class="pv-ctrl-group">
+              <label class="pv-check-pill">
+                <input
+                  type="checkbox"
+                  [checked]="enableWebSearch()"
+                  (change)="enableWebSearch.set(!enableWebSearch())"
+                />
+                <span>Web Search</span>
+              </label>
+              <label class="pv-check-pill">
+                <input
+                  type="checkbox"
+                  [checked]="enableImageSearch()"
+                  (change)="enableImageSearch.set(!enableImageSearch())"
+                />
+                <span>Image Search</span>
+              </label>
+            </div>
+          </div>
+
+          <label class="pv-check-pill pv-mb-12" *ngIf="activeTool() !== 'upscale'">
+            <input
+              type="checkbox"
+              [checked]="blockProminentPeople()"
+              (change)="blockProminentPeople.set(!blockProminentPeople())"
+            />
+            <span>Block Prominent People</span>
+          </label>
+
+          <!-- Primary Run Button -->
+          <button
+            type="button"
+            class="pv-btn-generate"
+            [disabled]="isGenerating()"
+            (click)="runExecution()"
+          >
+            <mat-icon *ngIf="!isGenerating()">auto_awesome</mat-icon>
+            <mat-spinner *ngIf="isGenerating()" diameter="18"></mat-spinner>
+            <span>
+              {{
+                isGenerating()
+                  ? 'Running (' + elapsedSeconds() + 's)...'
+                  : activeTool() === 'generate' && turnHistory().length > 0
+                    ? 'Send Turn ' + (turnHistory().length + 1)
+                    : activeTool() === 'mask-edit'
+                      ? 'Apply Mask Edit'
+                      : activeTool() === 'layers'
+                        ? (layersToolMode() === 'layers' ? 'Decompose Layers' : 'Extract Objects')
+                        : activeTool() === 'upscale'
+                          ? 'Upscale to ' + upscaleTarget()
+                          : 'Generate'
+              }}
+            </span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- Fullscreen Lightbox -->
+  <div *ngIf="lightboxSrc() as lbSrc" class="pv-lightbox" (click)="closeLightbox()">
+    <img [src]="lbSrc" [alt]="lightboxCaption()" (click)="$event.stopPropagation()" />
+    <div class="pv-lightbox-bar" (click)="$event.stopPropagation()">
+      <span>{{ lightboxCaption() }}</span>
+      <button type="button" class="pv-lightbox-close" (click)="closeLightbox()">
+        Close
+      </button>
+    </div>
+  </div>
+</div>
