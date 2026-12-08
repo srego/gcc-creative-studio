@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""FastAPI router controller for the Paper Volcano EAP Lab custom module."""
+"""FastAPI router controller for the Nano Banana 3 custom module."""
 
 import logging
 
@@ -74,12 +74,12 @@ async def get_health() -> PaperVolcanoHealthResponseDTO:
     "/generate",
     response_model=PaperVolcanoResponseDTO,
     status_code=status.HTTP_200_OK,
-    summary="Run any of the 10 Paper Volcano EAP interactive capabilities",
+    summary="Run any of the 10 Nano Banana 3 interactive capabilities",
 )
 async def generate_paper_volcano(
     request_dto: PaperVolcanoRequestDTO,
 ) -> PaperVolcanoResponseDTO:
-    """Executes a live Vertex AI `paper-volcano` call on the `global` endpoint."""
+    """Executes a live Vertex AI Nano Banana 3 call on the `global` endpoint."""
     return await paper_volcano_service.generate(request_dto)
 
 

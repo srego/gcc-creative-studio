@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Vertex AI Paper Volcano EAP service supporting all 10 interactive modes."""
+"""Vertex AI Nano Banana 3 (gemini-nano-banana-3) service supporting all 10 interactive modes."""
 
 from collections import OrderedDict
 import asyncio
@@ -327,7 +327,7 @@ def _atomic_write_json(path: str, payload: dict[str, Any] | list[Any]) -> None:
 
 
 class PaperVolcanoService:
-    """Orchestrates live Vertex AI `paper-volcano` requests, runs, sessions, and Gallery saves."""
+    """Orchestrates live Vertex AI `gemini-nano-banana-3` requests, runs, sessions, and Gallery saves."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -342,7 +342,7 @@ class PaperVolcanoService:
         return (
             _read_dotenv_fallback("NANO_BANANA_3_MODEL_ID")
             or _read_dotenv_fallback("PAPER_VOLCANO_MODEL_ID")
-            or "paper-volcano"
+            or "gemini-nano-banana-3"
         )
 
     @property
@@ -1077,7 +1077,7 @@ class PaperVolcanoService:
         config = types.GenerateContentConfig(**config_kwargs)
 
         api_config_summary: dict[str, Any] = {
-            "model": "Nano Banana 3 (Early Access)",
+            "model": "Nano Banana 3",
             "location": PAPER_VOLCANO_LOCATION,
             "projectId": self.project_id,
             "responseModalities": response_modalities,
@@ -1212,7 +1212,7 @@ class PaperVolcanoService:
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                     detail=(
-                        "Nano Banana 3 Early Access rate limit reached (<20 RPM per project). "
+                        "Nano Banana 3 rate limit reached. "
                         f"Please wait a moment and try again. Details: {err_str}"
                     ),
                 ) from exc
@@ -1220,9 +1220,9 @@ class PaperVolcanoService:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail=(
-                        f"Vertex AI rejected Nano Banana 3 on project '{self.project_id}' "
-                        f"(location='{PAPER_VOLCANO_LOCATION}'). Verify the project is allowlisted for "
-                        f"Nano Banana 3 Early Access. Details: {err_str}"
+                        f"Vertex AI rejected model '{self.model_id}' on project '{self.project_id}' "
+                        f"(location='{PAPER_VOLCANO_LOCATION}'). Verify Vertex AI API access and IAM "
+                        f"permissions (roles/aiplatform.user). Details: {err_str}"
                     ),
                 ) from exc
             raise HTTPException(
