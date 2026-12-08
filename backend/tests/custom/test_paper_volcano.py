@@ -56,8 +56,14 @@ def _make_b64_png(
     return "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
 
 
-def test_custom_router_auto_discovery(api_client):
+def test_custom_router_auto_discovery(api_client, monkeypatch):
     """Verify include_custom_routers mounts paper_volcano automatically on main app."""
+    monkeypatch.delenv("NANO_BANANA_3_MODEL_ID", raising=False)
+    monkeypatch.delenv("PAPER_VOLCANO_MODEL_ID", raising=False)
+    monkeypatch.setattr(
+        "src.custom.paper_volcano.paper_volcano_service.os.path.isfile",
+        lambda _: False,
+    )
     app = FastAPI()
     mounted = include_custom_routers(app)
     assert "paper_volcano" in mounted
@@ -75,8 +81,27 @@ def test_custom_router_auto_discovery(api_client):
     assert resp.status_code == 200
     body = resp.json()
     assert body["status"] == "ok"
+    assert body["model"] == "gemini-nano-banana-3"
     assert body["location"] == "global"
     assert len(body["modes"]) == 10
+
+
+def test_model_id_defaults_to_ga_and_respects_env_overrides(monkeypatch):
+    """Verify model_id defaults to gemini-nano-banana-3 and honors env overrides."""
+    monkeypatch.delenv("NANO_BANANA_3_MODEL_ID", raising=False)
+    monkeypatch.delenv("PAPER_VOLCANO_MODEL_ID", raising=False)
+    monkeypatch.setattr(
+        "src.custom.paper_volcano.paper_volcano_service.os.path.isfile",
+        lambda _: False,
+    )
+    svc = PaperVolcanoService()
+    assert svc.model_id == "gemini-nano-banana-3"
+
+    monkeypatch.setenv("PAPER_VOLCANO_MODEL_ID", "legacy-override")
+    assert svc.model_id == "legacy-override"
+
+    monkeypatch.setenv("NANO_BANANA_3_MODEL_ID", "ga-override")
+    assert svc.model_id == "ga-override"
 
 
 def test_extract_binary_mask_from_rgba():
@@ -134,7 +159,7 @@ def test_gcs_allowlist_blocks_foreign_bucket(monkeypatch):
 
 
 def test_exact_pixel_sizing_and_upscale_payloads(monkeypatch):
-    """Verify exact WxH and UPSCALE configs match Paper Volcano EAP schema."""
+    """Verify exact WxH and UPSCALE configs match Nano Banana 3 schema."""
     monkeypatch.setenv("PAPER_VOLCANO_PROJECT_ID", "test-project-id")
     svc = PaperVolcanoService()
 
@@ -234,7 +259,13 @@ def test_url_context_and_gcs_output_payloads(monkeypatch):
 
 
 def test_multiturn_session_and_error_translation(monkeypatch):
-    """Verify multi-turn history persistence and 429 rate-limit HTTP error mapping."""
+    """Verify multi-turn history persistence and 429/404 HTTP error mapping."""
+    monkeypatch.delenv("NANO_BANANA_3_MODEL_ID", raising=False)
+    monkeypatch.delenv("PAPER_VOLCANO_MODEL_ID", raising=False)
+    monkeypatch.setattr(
+        "src.custom.paper_volcano.paper_volcano_service.os.path.isfile",
+        lambda _: False,
+    )
     monkeypatch.setenv("PAPER_VOLCANO_PROJECT_ID", "test-project-id")
     svc = PaperVolcanoService()
 
@@ -267,6 +298,9 @@ def test_multiturn_session_and_error_translation(monkeypatch):
     res1 = svc._call_vertex_sync(
         PaperVolcanoRequestDTO(mode="multiturn", prompt="Turn 1 poolside morning")
     )
+    assert calls[0][0] == "gemini-nano-banana-3"
+    assert res1.model == "gemini-nano-banana-3"
+    assert res1.api_config_summary["model"] == "Nano Banana 3"
     assert res1.session_id is not None
     assert res1.turn_index == 1
     assert len(res1.artifacts) == 1
@@ -296,6 +330,24 @@ def test_multiturn_session_and_error_translation(monkeypatch):
             PaperVolcanoRequestDTO(mode="transparency", prompt="Spa bottle")
         )
     assert exc_info.value.status_code == 429
+    assert "Early Access" not in exc_info.value.detail
+
+    # 404/403 error translation
+    class NotFoundModels:
+        def generate_content(self, model, contents, config):
+            raise RuntimeError("404 NOT_FOUND: model not found")
+
+    monkeypatch.setattr(
+        "src.custom.paper_volcano.paper_volcano_service.get_custom_genai_client",
+        lambda **kwargs: SimpleNamespace(models=NotFoundModels()),
+    )
+    with pytest.raises(HTTPException) as nf_exc:
+        svc._call_vertex_sync(
+            PaperVolcanoRequestDTO(mode="transparency", prompt="Spa bottle")
+        )
+    assert nf_exc.value.status_code == 403
+    assert svc.model_id in nf_exc.value.detail
+    assert "Early Access" not in nf_exc.value.detail
     assert len(ALL_MODES) == 10
 
 
